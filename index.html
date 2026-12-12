@@ -1,0 +1,3280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rue de l'Aube — Twilight After the Storm</title>
+<link rel="icon" href="data:,">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    min-height: 100vh;
+    overflow: hidden;
+    background: #000000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  canvas#scene {
+    display: block;
+    width: min(100vw, calc(100vh * 16 / 9));
+    height: min(100vh, calc(100vw * 9 / 16));
+    background: #080d18;
+    cursor: grab;
+  }
+  canvas#scene:active { cursor: grabbing; }
+  #cam-hud {
+    position: fixed;
+    right: 18px;
+    bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    z-index: 20;
+    opacity: 0.42;
+    transition: opacity 0.25s ease;
+    user-select: none;
+  }
+  #cam-hud:hover { opacity: 0.96; }
+  #cam-hud.hidden { display: none !important; }
+  .hud-btn {
+    background: rgba(10, 15, 26, 0.72);
+    color: #e4dccb;
+    border: 1px solid rgba(215, 190, 145, 0.28);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    transition: background 0.2s, border-color 0.2s;
+  }
+  .hud-btn:hover {
+    background: rgba(24, 34, 54, 0.88);
+    border-color: rgba(235, 196, 128, 0.65);
+  }
+  .hud-btn.active {
+    background: rgba(178, 122, 52, 0.34);
+    border-color: rgba(240, 194, 114, 0.82);
+    color: #fff2d8;
+  }
+  #cam-hint {
+    color: rgba(226, 220, 208, 0.78);
+    font-size: 11px;
+    background: rgba(10, 15, 26, 0.64);
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    display: none;
+  }
+  #cam-hint.visible { display: inline-block; }
+  #fatal-error {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: #080c18;
+    color: #e6dcc8;
+    font: 15px/1.6 system-ui, -apple-system, sans-serif;
+    padding: 32px;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    white-space: pre-wrap;
+    z-index: 30;
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="scene" width="1920" height="1080"></canvas>
+<div id="cam-hud">
+  <span id="cam-hint">Drag: Look · WASD/Arrows: Fly · Q/E: Up/Down · 1-5: Views · C: Cinema</span>
+  <button id="btn-mode" class="hud-btn" title="Toggle Free Camera (C)">Free Cam (C)</button>
+</div>
+<div id="fatal-error"></div>
+<script type="module">
+function showFatalError(msg) {
+  console.error(msg);
+  const el = document.getElementById('fatal-error');
+  if (el) {
+    el.style.display = 'flex';
+    el.textContent = msg;
+  }
+}
+
+async function loadThreeModules() {
+  try {
+    const [THREE, { EffectComposer }, { RenderPass }, { UnrealBloomPass }, { ShaderPass }, { OrbitControls }, { mergeGeometries }] = await Promise.all([
+      import('three'),
+      import('three/addons/postprocessing/EffectComposer.js'),
+      import('three/addons/postprocessing/RenderPass.js'),
+      import('three/addons/postprocessing/UnrealBloomPass.js'),
+      import('three/addons/postprocessing/ShaderPass.js'),
+      import('three/addons/controls/OrbitControls.js'),
+      import('three/addons/utils/BufferGeometryUtils.js')
+    ]);
+    return { THREE, EffectComposer, RenderPass, UnrealBloomPass, ShaderPass, OrbitControls, mergeGeometries };
+  } catch (errPrimary) {
+    console.warn('Primary jsdelivr import failed, falling back to esm.sh:', errPrimary);
+    const base = 'https://esm.sh/three@0.170.0';
+    const [THREE, { EffectComposer }, { RenderPass }, { UnrealBloomPass }, { ShaderPass }, { OrbitControls }, { mergeGeometries }] = await Promise.all([
+      import(base),
+      import(base + '/examples/jsm/postprocessing/EffectComposer.js'),
+      import(base + '/examples/jsm/postprocessing/RenderPass.js'),
+      import(base + '/examples/jsm/postprocessing/UnrealBloomPass.js'),
+      import(base + '/examples/jsm/postprocessing/ShaderPass.js'),
+      import(base + '/examples/jsm/controls/OrbitControls.js'),
+      import(base + '/examples/jsm/utils/BufferGeometryUtils.js')
+    ]);
+    return { THREE, EffectComposer, RenderPass, UnrealBloomPass, ShaderPass, OrbitControls, mergeGeometries };
+  }
+}
+
+// Deterministic PRNG & math utilities
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function() {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+// ============================================================================
+// MAIN AAA ENGINE BOOTSTRAP
+// ============================================================================
+async function boot() {
+  let mods;
+  try {
+    mods = await loadThreeModules();
+  } catch (err) {
+    showFatalError('Failed to load Three.js CDN modules:\n' + (err && err.message ? err.message : err));
+    return;
+  }
+
+  const { THREE, EffectComposer, RenderPass, UnrealBloomPass, ShaderPass, OrbitControls, mergeGeometries } = mods;
+
+  // --------------------------------------------------------------------------
+  // 1. MULTI-SOURCE AAA PBR TEXTURE LOADER (LOCAL -> GITHUB JSDELIVR -> RAW)
+  // --------------------------------------------------------------------------
+  const params = new URLSearchParams(window.location.search);
+  const localTexBase = params.get('texBase') || '';
+  const CDN_BASES = [
+    ...(localTexBase ? [localTexBase.replace(/\/$/, '')] : []),
+    'https://cdn.jsdelivr.net/gh/abdrahman20091228-ux/rue-de-laube-cinematic-3d@main/textures',
+    'https://raw.githubusercontent.com/abdrahman20091228-ux/rue-de-laube-cinematic-3d/main/textures'
+  ];
+
+  const texLoader = new THREE.TextureLoader();
+  texLoader.setCrossOrigin('anonymous');
+
+  function makeFallbackPixelTexture(hex, isSRGB) {
+    const c = new THREE.Color(hex);
+    const data = new Uint8Array([Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255), 255]);
+    const t = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+    t.colorSpace = isSRGB ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.needsUpdate = true;
+    return t;
+  }
+
+  function loadTextureResilient(filename, isSRGB, repeatX = 1, repeatY = 1, maxAniso = 8) {
+    return new Promise((resolve) => {
+      let idx = 0;
+      const tryNext = () => {
+        if (idx >= CDN_BASES.length) {
+          resolve(makeFallbackPixelTexture(isSRGB ? 0x666666 : 0x8080ff, isSRGB));
+          return;
+        }
+        const url = `${CDN_BASES[idx++]}/${filename}`;
+        texLoader.load(
+          url,
+          (tex) => {
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(repeatX, repeatY);
+            tex.colorSpace = isSRGB ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+            tex.anisotropy = maxAniso;
+            tex.generateMipmaps = true;
+            tex.minFilter = THREE.LinearMipmapLinearFilter;
+            tex.magFilter = THREE.LinearFilter;
+            tex.needsUpdate = true;
+            resolve(tex);
+          },
+          undefined,
+          () => tryNext()
+        );
+      };
+      tryNext();
+    });
+  }
+
+  async function loadPBRSet(name, repeatX, repeatY, maxAniso, hasHeight = false) {
+    const jobs = [
+      loadTextureResilient(`${name}_albedo.webp`, true,  repeatX, repeatY, maxAniso),
+      loadTextureResilient(`${name}_normal.webp`, false, repeatX, repeatY, maxAniso),
+      loadTextureResilient(`${name}_rough.webp`,  false, repeatX, repeatY, maxAniso),
+      loadTextureResilient(`${name}_ao.webp`,     false, repeatX, repeatY, maxAniso)
+    ];
+    if (hasHeight) jobs.push(loadTextureResilient(`${name}_height.webp`, false, repeatX, repeatY, maxAniso));
+    const res = await Promise.all(jobs);
+    return {
+      map: res[0],
+      normalMap: res[1],
+      roughnessMap: res[2],
+      aoMap: res[3],
+      heightMap: hasHeight ? res[4] : null
+    };
+  }
+
+  // Hand-crafted crisp canvas textures for antique gilded café signage, veined marble & pitted cast iron
+  function createSignTexture(title, subtitle, width = 1024, height = 220, maxAniso = 8) {
+    const c = document.createElement('canvas'); c.width = width; c.height = height;
+    const ctx = c.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 0, height);
+    g.addColorStop(0, '#13221b');
+    g.addColorStop(0.5, '#172920');
+    g.addColorStop(1, '#0e1914');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+
+    const rng = mulberry32(7101 + title.length * 19);
+    // Subtle aged wood grain & rain weathering (NO flat digital box!)
+    for (let i = 0; i < 160; i++) {
+      ctx.fillStyle = `rgba(0,0,0,${0.04 + rng() * 0.09})`;
+      ctx.fillRect(rng() * width, 0, 1 + rng() * 3, height);
+    }
+    for (let i = 0; i < 65; i++) {
+      ctx.fillStyle = `rgba(180,170,145,${0.02 + rng() * 0.04})`;
+      ctx.fillRect(0, rng() * height, width, 1 + rng() * 2);
+    }
+
+    ctx.strokeStyle = 'rgba(196, 162, 92, 0.52)';
+    ctx.lineWidth = Math.max(2, height * 0.015);
+    ctx.strokeRect(12, 12, width - 24, height - 24);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowBlur = 4;
+    ctx.shadowOffsetY = 2;
+
+    ctx.fillStyle = '#c8aa6a'; // Understated antique matte gold leaf (like ref_cafe_closeup!)
+    const mainPx = Math.round(height * (subtitle ? 0.36 : 0.46));
+    ctx.font = `500 ${mainPx}px Georgia, "Times New Roman", serif`;
+    ctx.fillText(title, width * 0.5, subtitle ? height * 0.43 : height * 0.53);
+
+    if (subtitle) {
+      ctx.fillStyle = '#a8905c';
+      ctx.font = `italic 400 ${Math.round(height * 0.17)}px Georgia, "Times New Roman", serif`;
+      ctx.fillText(subtitle, width * 0.5, height * 0.74);
+    }
+
+    // Subtle paint wear flecks
+    ctx.shadowBlur = 0;
+    for (let i = 0; i < 240; i++) {
+      ctx.fillStyle = `rgba(16, 22, 18, ${0.14 + rng() * 0.28})`;
+      ctx.fillRect(rng() * width, rng() * height, 1 + rng() * 2.5, 1 + rng() * 4);
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAniso;
+    return tex;
+  }
+
+  function createMarbleTexture(size = 256) {
+    const c = document.createElement('canvas'); c.width = size; c.height = size;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#c8c4bc';
+    ctx.fillRect(0, 0, size, size);
+    const rng = mulberry32(3141);
+    for (let i = 0; i < 45; i++) {
+      ctx.strokeStyle = `rgba(88, 92, 98, ${0.06 + rng() * 0.14})`;
+      ctx.lineWidth = 0.8 + rng() * 2.5;
+      ctx.beginPath();
+      let x = rng() * size, y = rng() * size;
+      ctx.moveTo(x, y);
+      for (let s = 0; s < 6; s++) {
+        x += (rng() - 0.35) * 45;
+        y += (rng() - 0.5) * 35;
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  function createCastIronTexture(size = 256) {
+    const c = document.createElement('canvas'); c.width = size; c.height = size;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#1e2126';
+    ctx.fillRect(0, 0, size, size);
+    const rng = mulberry32(5521);
+    for (let i = 0; i < 1600; i++) {
+      const v = 22 + Math.floor(rng() * 24);
+      ctx.fillStyle = `rgba(${v},${v + 2},${v + 5},${0.25 + rng() * 0.35})`;
+      ctx.fillRect(rng() * size, rng() * size, 1 + rng() * 2, 1 + rng() * 2);
+    }
+    for (let i = 0; i < 90; i++) {
+      ctx.fillStyle = `rgba(74,48,34,${0.08 + rng() * 0.14})`;
+      ctx.fillRect(rng() * size, rng() * size, 2 + rng() * 6, 2 + rng() * 6);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  function createSecondPaintingTexture() {
+    const c = document.createElement('canvas'); c.width = 512; c.height = 384;
+    const ctx = c.getContext('2d');
+    const rng = mulberry32(9917);
+    // Warm aged rag-paper cream passe-partout mat with subtle organic foxing
+    ctx.fillStyle = '#d6c6aa'; ctx.fillRect(0, 0, 512, 384);
+    for (let i = 0; i < 800; i++) {
+      ctx.fillStyle = `rgba(96,74,48,${0.015 + rng() * 0.035})`;
+      ctx.fillRect(rng() * 512, rng() * 384, 2 + rng() * 6, 2 + rng() * 4);
+    }
+    // Recessed inner mat bevel & double copperplate border
+    ctx.strokeStyle = '#5a4530'; ctx.lineWidth = 2.0; ctx.strokeRect(38, 30, 436, 324);
+    ctx.strokeStyle = '#8b7355'; ctx.lineWidth = 1.0; ctx.strokeRect(46, 38, 420, 308);
+    // Warm sepia twilight sky wash & Seine river plane
+    const g = ctx.createLinearGradient(0, 54, 0, 268);
+    g.addColorStop(0.0, '#9c8669'); g.addColorStop(0.42, '#cbb899'); g.addColorStop(0.56, '#e2d2b4');
+    g.addColorStop(0.58, '#8a7459'); g.addColorStop(1.0, '#5a4733');
+    ctx.fillStyle = g; ctx.fillRect(58, 54, 396, 214);
+
+    // Fine diagonal & horizontal copperplate sky cloud etching strokes
+    ctx.strokeStyle = 'rgba(72,54,36,0.14)'; ctx.lineWidth = 1;
+    for (let i = 0; i < 160; i++) {
+      const y = 58 + rng() * 112;
+      const x = 60 + rng() * 330;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 18 + rng() * 52, y + (rng() - 0.5) * 3); ctx.stroke();
+    }
+    // Soft atmospheric distant Parisian skyline (Notre-Dame twin towers + Haussmann rooflines)
+    ctx.fillStyle = 'rgba(84, 65, 46, 0.52)';
+    const skyline = [[58,150,48,38],[106,138,34,50],[140,145,42,43],[182,112,18,76],[204,112,18,76],[200,136,10,52],[222,142,58,46],[280,128,36,60],[316,144,64,44],[380,135,74,53]];
+    for (const [sx, sy, sw, sh] of skyline) ctx.fillRect(sx, sy, sw, sh);
+    // Fine ink cross-hatching over buildings & distant quai trees
+    ctx.strokeStyle = 'rgba(54,39,26,0.38)'; ctx.lineWidth = 1.0;
+    for (let i = 0; i < 240; i++) {
+      const tx = 62 + rng() * 388, ty = 126 + rng() * 62;
+      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx + (rng() - 0.5) * 10, ty + 4 + rng() * 12); ctx.stroke();
+    }
+    // Delicate foliage clusters along left & right riverbanks
+    for (let i = 0; i < 120; i++) {
+      const side = rng() < 0.55 ? 70 + rng() * 95 : 335 + rng() * 110;
+      const fy = 128 + rng() * 54;
+      ctx.fillStyle = `rgba(52,38,25,${0.18 + rng() * 0.28})`;
+      ctx.beginPath(); ctx.arc(side, fy, 4 + rng() * 11, 0, Math.PI * 2); ctx.fill();
+    }
+    // Classical masonry embankment & shimmering water reflections
+    ctx.fillStyle = 'rgba(58,42,28,0.72)'; ctx.fillRect(58, 184, 396, 8);
+    for (let i = 0; i < 95; i++) {
+      const rx = 64 + rng() * 355, ry = 196 + rng() * 68;
+      ctx.strokeStyle = rng() < 0.4 ? 'rgba(232,216,184,0.28)' : 'rgba(48,34,22,0.34)';
+      ctx.lineWidth = 0.9 + rng() * 1.1;
+      ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx + 12 + rng() * 36, ry); ctx.stroke();
+    }
+    // Classic serif French engraving plate caption
+    ctx.fillStyle = '#3f2e1f'; ctx.textAlign = 'center';
+    ctx.font = '600 15px Georgia, "Times New Roman", serif';
+    ctx.fillText('QUAI DES GRANDS-AUGUSTINS · PARIS', 256, 298);
+    ctx.font = 'italic 12px Georgia, "Times New Roman", serif';
+    ctx.fillStyle = '#624b35';
+    ctx.fillText('Eau-forte originale — Collection de la Librairie', 256, 320);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  function createParisStreetPlaqueTexture() {
+    const c = document.createElement('canvas'); c.width = 512; c.height = 320;
+    const ctx = c.getContext('2d');
+    // Authentic Parisian dark royal-blue enameled iron plaque with green outer trim & white serif letters
+    ctx.fillStyle = '#143828'; ctx.fillRect(0, 0, 512, 320);
+    ctx.fillStyle = '#15325c'; ctx.fillRect(10, 10, 492, 300);
+    ctx.strokeStyle = '#d4dae2'; ctx.lineWidth = 5; ctx.strokeRect(22, 22, 468, 276);
+    ctx.fillStyle = '#e5e9ef'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '700 28px Georgia, serif';
+    ctx.fillText('5e ARR.', 256, 78);
+    ctx.font = '700 46px Georgia, serif';
+    ctx.fillText('RUE DE', 256, 158);
+    ctx.fillText("L'AUBE", 256, 224);
+    // Subtle weathering around enamel rivet corners
+    ctx.fillStyle = 'rgba(20, 16, 12, 0.25)';
+    for (const [rx, ry] of [[38, 38], [474, 38], [38, 282], [474, 282]]) {
+      ctx.beginPath(); ctx.arc(rx, ry, 7, 0, Math.PI * 2); ctx.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. STATIC GEOMETRY BATCHER & FBO CAPABILITY PROBE
+  // --------------------------------------------------------------------------
+  function batchStaticGroupByMaterial(rootGroup) {
+    rootGroup.updateMatrixWorld(true);
+    const buckets = new Map();
+    const toRemove = [];
+
+    rootGroup.traverse((obj) => {
+      if (!obj.isMesh || obj.isInstancedMesh || obj.userData.noBatch) return;
+      if (Array.isArray(obj.material)) return;
+      let parent = obj.parent;
+      while (parent && parent !== rootGroup) {
+        if (parent.userData.noBatch) return;
+        parent = parent.parent;
+      }
+
+      const key = obj.material.uuid + '|' + (obj.castShadow ? '1' : '0') + (obj.receiveShadow ? '1' : '0');
+      if (!buckets.has(key)) {
+        buckets.set(key, {
+          material: obj.material,
+          castShadow: obj.castShadow,
+          receiveShadow: obj.receiveShadow,
+          geos: []
+        });
+      }
+
+      let g = obj.geometry.clone();
+      if (g.index) g = g.toNonIndexed();
+      g.applyMatrix4(obj.matrixWorld);
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) {
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      }
+      for (const attrName of Object.keys(g.attributes)) {
+        if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+          g.deleteAttribute(attrName);
+        }
+      }
+      buckets.get(key).geos.push(g);
+      toRemove.push(obj);
+    });
+
+    for (const obj of toRemove) {
+      if (obj.parent) obj.parent.remove(obj);
+      obj.geometry.dispose();
+    }
+
+    const batchedGroup = new THREE.Group();
+    for (const b of buckets.values()) {
+      if (b.geos.length === 0) continue;
+      const merged = mergeGeometries(b.geos, false);
+      b.geos.forEach(g => g.dispose());
+      if (!merged) continue;
+      merged.setAttribute('uv2', merged.attributes.uv.clone());
+      const mesh = new THREE.Mesh(merged, b.material);
+      mesh.castShadow = b.castShadow;
+      mesh.receiveShadow = b.receiveShadow;
+      batchedGroup.add(mesh);
+    }
+    rootGroup.add(batchedGroup);
+  }
+
+  function probeHalfFloatFBO(gl) {
+    try {
+      if (!gl || typeof WebGL2RenderingContext === 'undefined' || !(gl instanceof WebGL2RenderingContext)) return false;
+      const extFloat = gl.getExtension('EXT_color_buffer_float');
+      const extHalf = gl.getExtension('EXT_color_buffer_half_float');
+      if (!extFloat && !extHalf) return false;
+      const fb = gl.createFramebuffer();
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 4, 4, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.deleteFramebuffer(fb);
+      gl.deleteTexture(tex);
+      return status === gl.FRAMEBUFFER_COMPLETE;
+    } catch {
+      return false;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. STREET CURVE MATHEMATICS
+  // --------------------------------------------------------------------------
+  const ROAD_HALF = 3.05;
+  const CURB_WIDTH = 0.24;
+  const CURB_HEIGHT = 0.14;
+  const SIDEWALK_OUTER = 5.35;
+
+  function streetX(z) {
+    // Graceful Parisian bend curving right-then-left so the lane vanishes organically into twilight mist
+    const t = Math.max(0, 7.0 - z);
+    return 0.45 * Math.sin(z * 0.055) - 0.0046 * t * t;
+  }
+
+  function streetFrame(z) {
+    const dz = 0.12;
+    const tx = streetX(z - dz) - streetX(z + dz);
+    const tz = -2 * dz;
+    const len = Math.hypot(tx, tz);
+    const fwdX = tx / len, fwdZ = tz / len;
+    const rightX = -fwdZ, rightZ = fwdX;
+    return { cx: streetX(z), fwdX, fwdZ, rightX, rightZ, yaw: Math.atan2(fwdX, fwdZ) };
+  }
+
+  function streetPoint(z, lateralOffset, y = 0) {
+    const f = streetFrame(z);
+    return new THREE.Vector3(f.cx + f.rightX * lateralOffset, y, z + f.rightZ * lateralOffset);
+  }
+
+  // --------------------------------------------------------------------------
+  // 4. RENDERER, CAMERA & LINEAR HDR PLANAR REFLECTION SETUP
+  // --------------------------------------------------------------------------
+  const canvas = document.getElementById('scene');
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'default',
+      preserveDrawingBuffer: true
+    });
+  } catch (err) {
+    showFatalError('WebGL initialization failed: ' + err.message);
+    return;
+  }
+
+  const gl = renderer.getContext();
+  if (!gl) {
+    showFatalError('Unable to create WebGL context on this browser.');
+    return;
+  }
+
+  const supportsHDR = probeHalfFloatFBO(gl);
+  const rtType = supportsHDR ? THREE.HalfFloatType : THREE.UnsignedByteType;
+  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 4);
+
+  const isOfflineStart = params.has('t') || params.has('shot');
+  let renderWidth = isOfflineStart ? 1920 : 1280;
+  let renderHeight = isOfflineStart ? 1080 : 720;
+
+  renderer.setPixelRatio(1);
+  renderer.setSize(renderWidth, renderHeight, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+  renderer.localClippingEnabled = true;
+
+  const scene = new THREE.Scene();
+  // Authentic overcast blue-hour Parisian atmospheric haze (matching ref_street_hero!)
+  scene.fog = new THREE.FogExp2(0x162438, 0.0225);
+
+  const camera = new THREE.PerspectiveCamera(36, 16 / 9, 0.12, 165);
+  const reflectCamera = new THREE.PerspectiveCamera(36, 16 / 9, 0.12, 165);
+
+  const reflectRT = new THREE.WebGLRenderTarget(800, 450, {
+    type: rtType,
+    format: THREE.RGBAFormat,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: true,
+    stencilBuffer: false
+  });
+  reflectRT.texture.colorSpace = THREE.LinearSRGBColorSpace;
+
+  const reflectMatrix = new THREE.Matrix4();
+  const reflectClipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.02);
+
+  // --------------------------------------------------------------------------
+  // 5. LOAD ALL NANO BANANA PHOTOGRAPHIC PBR TEXTURE SETS IN PARALLEL
+  // --------------------------------------------------------------------------
+  const [
+    pbrCobble,
+    pbrFlagstone,
+    pbrLimestone,
+    pbrBrick,
+    pbrSlate,
+    pbrWoodGreen,
+    pbrOak,
+    pbrPlaster,
+    pbrAwning,
+    pbrBookshelf,
+    texPainting1
+  ] = await Promise.all([
+    loadPBRSet('cobble',    1,   1,   maxAniso, true),
+    loadPBRSet('flagstone', 1,   1,   maxAniso, true),
+    loadPBRSet('limestone', 2.0, 2.8, maxAniso, false),
+    loadPBRSet('brick',     2.6, 3.6, maxAniso, false),
+    loadPBRSet('slate',     2.4, 2.2, maxAniso, false),
+    loadPBRSet('woodgreen', 1.4, 1.2, maxAniso, false),
+    loadPBRSet('oak',       2.0, 2.0, maxAniso, false),
+    loadPBRSet('plaster',   2.2, 1.8, maxAniso, false),
+    loadPBRSet('awning',    2.5, 1.5, maxAniso, false),
+    loadPBRSet('bookshelf', 1.0, 1.0, maxAniso, false),
+    loadTextureResilient('painting_1.webp', true, 1, 1, maxAniso)
+  ]);
+
+  const texCafeSignMain = createSignTexture('CAFÉ LIBRAIRIE', '', 1024, 192, maxAniso);
+  const texCafeSignSide = createSignTexture("L'AUBE", 'CAFÉ · LIBRAIRIE', 512, 192, maxAniso);
+  const texHangingSign  = createSignTexture("L'AUBE", 'LIBRAIRIE', 512, 320, maxAniso);
+  const texMarble = createMarbleTexture(256);
+  const texCastIron = createCastIronTexture(256);
+  const texPainting2 = createSecondPaintingTexture();
+  const texStreetPlaque = createParisStreetPlaqueTexture();
+
+  // --------------------------------------------------------------------------
+  // 6. PROCEDURAL BLUE-HOUR SKY DOME (MATCHING REF_STREET_HERO) & PMREM IBL
+  // --------------------------------------------------------------------------
+  const skyUniforms = {
+    uTime: { value: 0 },
+    uZenith: { value: new THREE.Color(0x16263f) },
+    uMidSky: { value: new THREE.Color(0x2d486e) },
+    uHorizon: { value: new THREE.Color(0x4c688a) },
+    uGlowDir: { value: new THREE.Vector3(-0.30, 0.14, -0.94).normalize() }
+  };
+
+  const skyMat = new THREE.ShaderMaterial({
+    uniforms: skyUniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    vertexShader: /* glsl */`
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform float uTime;
+      uniform vec3 uZenith;
+      uniform vec3 uMidSky;
+      uniform vec3 uHorizon;
+      uniform vec3 uGlowDir;
+      varying vec3 vDir;
+
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+      float noise(vec2 p) {
+        vec2 i = floor(p); vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+      float fbm(vec2 p) {
+        float v = 0.0; float a = 0.5;
+        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+        for (int i = 0; i < 5; i++) {
+          v += a * noise(p);
+          p = rot * p * 2.03;
+          a *= 0.5;
+        }
+        return v;
+      }
+
+      void main() {
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y, 0.0, 1.0);
+
+        // Grounded natural overcast Parisian blue-hour gradient (zero neon purple!)
+        vec3 col = mix(uHorizon, uMidSky, smoothstep(0.0, 0.36, h));
+        col = mix(col, uZenith, smoothstep(0.28, 0.88, h));
+
+        float sunDot = max(dot(d, uGlowDir), 0.0);
+        col += vec3(0.18, 0.22, 0.28) * pow(sunDot, 2.5) * exp(-h * 4.5);
+
+        if (d.y > 0.01) {
+          vec2 cloudUV = d.xz / (d.y + 0.22) * 0.48;
+          vec2 drift = vec2(uTime * 0.006, uTime * 0.003);
+          float c1 = fbm(cloudUV * 1.3 + drift);
+          float c2 = fbm(cloudUV * 2.9 - drift * 0.6 + vec2(3.7, 1.9));
+          float cloud = smoothstep(0.32, 0.78, c1 * 0.70 + c2 * 0.36);
+          float horizonFade = smoothstep(0.01, 0.14, d.y);
+
+          vec3 cloudShadow = vec3(0.09, 0.14, 0.23);
+          vec3 cloudHighlight = vec3(0.28, 0.38, 0.52);
+          vec3 cloudCol = mix(cloudShadow, cloudHighlight, smoothstep(0.28, 0.78, c2));
+          col = mix(col, cloudCol, cloud * horizonFade * 0.74);
+        } else {
+          col = mix(uHorizon * 0.25, vec3(0.03, 0.05, 0.08), smoothstep(0.0, -0.3, d.y));
+        }
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  });
+  scene.add(new THREE.Mesh(new THREE.SphereGeometry(130, 40, 28), skyMat));
+
+  try {
+    const pmremGen = new THREE.PMREMGenerator(renderer);
+    pmremGen.compileEquirectangularShader();
+    const envScene = new THREE.Scene();
+    envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 24, 18), skyMat));
+    const warmBounceMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.05, 0.64, 0.28) });
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.3;
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(6, 3), warmBounceMat);
+      panel.position.set(Math.cos(a) * 28, 2.0, Math.sin(a) * 28);
+      panel.lookAt(0, 2.0, 0);
+      envScene.add(panel);
+    }
+    const rt = pmremGen.fromScene(envScene, 0.035);
+    pmremGen.dispose();
+    scene.environment = rt.texture;
+    scene.environmentIntensity = 0.85;
+  } catch (e) {
+    console.warn('PMREM skipped:', e);
+  }
+
+  // --------------------------------------------------------------------------
+  // 7. WORLD-SPACE WEATHERING & CONTACT-AO SHADER ENHANCER (KILLS PLASTIC!)
+  // --------------------------------------------------------------------------
+  function addMasonryWeathering(mat, dampHeight = 1.45, grimeScale = 0.22) {
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\nvarying vec3 vMasonryWp;`)
+        .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>\nvMasonryWp = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', /* glsl */`#include <common>
+          varying vec3 vMasonryWp;
+          float mHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float mNoise(vec2 p) {
+            vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(mix(mHash(i), mHash(i + vec2(1.0, 0.0)), u.x), mix(mHash(i + vec2(0.0, 1.0)), mHash(i + vec2(1.0, 1.0)), u.x), u.y);
+          }`
+        )
+        .replace('#include <map_fragment>', /* glsl */`#include <map_fragment>
+          // World-space macro stone variation + rain-splash darkening near street level (contact AO!)
+          float macroVar = 0.84 + 0.28 * mNoise(vMasonryWp.xz * ${grimeScale.toFixed(2)} + vec2(vMasonryWp.y * 0.14, 2.1));
+          float dripStreak = 0.86 + 0.14 * mNoise(vec2((vMasonryWp.x + vMasonryWp.z) * 1.4, vMasonryWp.y * 0.22));
+          float baseSplash = smoothstep(${dampHeight.toFixed(2)}, 0.10, vMasonryWp.y);
+          float baseAO = mix(1.0, 0.62, baseSplash);
+          diffuseColor.rgb *= macroVar * dripStreak * baseAO;`
+        )
+        .replace('#include <roughnessmap_fragment>', /* glsl */`#include <roughnessmap_fragment>
+          float baseSplashR = smoothstep(${dampHeight.toFixed(2)}, 0.12, vMasonryWp.y);
+          roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.58), baseSplashR * 0.52);`
+        )
+        .replace('#include <normal_fragment_maps>', /* glsl */`#include <normal_fragment_maps>
+          // Geometric Specular AA on masonry/wood kills grazing single-pixel light sparkles!
+          vec3 mDNx = dFdx(normal); vec3 mDNy = dFdy(normal);
+          float mVar = clamp(dot(mDNx, mDNx) + dot(mDNy, mDNy), 0.0, 1.0);
+          roughnessFactor = clamp(roughnessFactor + sqrt(mVar) * 0.44, 0.52, 0.98);`
+        );
+    };
+    return mat;
+  }
+
+  // Physically grounded non-plastic PBR materials backed by Nano Banana textures
+  const matLimestoneWarm = addMasonryWeathering(new THREE.MeshStandardMaterial({
+    map: pbrLimestone.map, normalMap: pbrLimestone.normalMap, normalScale: new THREE.Vector2(1.22, 1.22),
+    roughnessMap: pbrLimestone.roughnessMap, aoMap: pbrLimestone.aoMap, aoMapIntensity: 1.0,
+    color: new THREE.Color(0xe4ddd2), roughness: 0.95, metalness: 0.0
+  }), 1.5, 0.18);
+
+  const matLimestoneCool = addMasonryWeathering(new THREE.MeshStandardMaterial({
+    map: pbrLimestone.map, normalMap: pbrLimestone.normalMap, normalScale: new THREE.Vector2(1.22, 1.22),
+    roughnessMap: pbrLimestone.roughnessMap, aoMap: pbrLimestone.aoMap, aoMapIntensity: 1.0,
+    color: new THREE.Color(0xcbd0ce), roughness: 0.95, metalness: 0.0
+  }), 1.5, 0.20);
+
+  const matLimestoneTrim = addMasonryWeathering(new THREE.MeshStandardMaterial({
+    map: pbrLimestone.map, normalMap: pbrLimestone.normalMap, normalScale: new THREE.Vector2(0.92, 0.92),
+    roughnessMap: pbrLimestone.roughnessMap, aoMap: pbrLimestone.aoMap, aoMapIntensity: 0.95,
+    color: new THREE.Color(0xd6d0c4), roughness: 0.92, metalness: 0.0
+  }), 1.25, 0.22);
+
+  const matBrick = addMasonryWeathering(new THREE.MeshStandardMaterial({
+    map: pbrBrick.map, normalMap: pbrBrick.normalMap, normalScale: new THREE.Vector2(1.38, 1.38),
+    roughnessMap: pbrBrick.roughnessMap, aoMap: pbrBrick.aoMap, aoMapIntensity: 1.0,
+    color: new THREE.Color(0xcfc2b8), roughness: 0.96, metalness: 0.0
+  }), 1.6, 0.20);
+
+  const matWetSlate = new THREE.MeshStandardMaterial({
+    map: pbrSlate.map, normalMap: pbrSlate.normalMap, normalScale: new THREE.Vector2(1.20, 1.20),
+    roughnessMap: pbrSlate.roughnessMap, aoMap: pbrSlate.aoMap, aoMapIntensity: 0.9,
+    color: new THREE.Color(0xa6b2be), roughness: 0.56, metalness: 0.06, envMapIntensity: 1.2
+  });
+
+  // Authentic matte chipped Parisian bottle-green joinery (reads deep forest green even under warm 2600K spill!)
+  const matShopfrontGreen = addMasonryWeathering(new THREE.MeshStandardMaterial({
+    map: pbrOak.map, normalMap: pbrOak.normalMap, normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: pbrOak.roughnessMap, aoMap: pbrOak.aoMap, aoMapIntensity: 0.95,
+    color: new THREE.Color(0x1b3c31), roughness: 0.88, metalness: 0.02
+  }), 0.85, 0.45);
+
+  // Decorative molded wood green reserved specifically for recessed lower kickplate panels
+  const matShopfrontPanelGreen = addMasonryWeathering(new THREE.MeshStandardMaterial({
+    map: pbrWoodGreen.map, normalMap: pbrWoodGreen.normalMap, normalScale: new THREE.Vector2(0.90, 0.90),
+    roughnessMap: pbrWoodGreen.roughnessMap, aoMap: pbrWoodGreen.aoMap, aoMapIntensity: 0.95,
+    color: new THREE.Color(0x88aa9a), roughness: 0.88, metalness: 0.02
+  }), 0.75, 0.38);
+
+  const matShopfrontTrimGreen = new THREE.MeshStandardMaterial({
+    map: pbrOak.map, normalMap: pbrOak.normalMap, normalScale: new THREE.Vector2(0.68, 0.68),
+    roughnessMap: pbrOak.roughnessMap, color: new THREE.Color(0x234a3d),
+    roughness: 0.84, metalness: 0.02
+  });
+
+  const matOakDark = new THREE.MeshStandardMaterial({
+    map: pbrOak.map, normalMap: pbrOak.normalMap, normalScale: new THREE.Vector2(0.75, 0.75),
+    roughnessMap: pbrOak.roughnessMap, aoMap: pbrOak.aoMap, aoMapIntensity: 0.9,
+    color: new THREE.Color(0xa48260), roughness: 0.78, metalness: 0.02
+  });
+
+  // Waxed fine-grain cabinet oak for close-up bar counter, tables & bentwood chairs (zero coarse bark bump!)
+  const matOakCabinet = new THREE.MeshStandardMaterial({
+    map: pbrOak.map, normalMap: pbrOak.normalMap, normalScale: new THREE.Vector2(0.32, 0.32),
+    roughnessMap: pbrOak.roughnessMap, aoMap: pbrOak.aoMap, aoMapIntensity: 0.78,
+    color: new THREE.Color(0x9a7450), roughness: 0.68, metalness: 0.02
+  });
+
+  const matOakFloor = new THREE.MeshStandardMaterial({
+    map: pbrOak.map, normalMap: pbrOak.normalMap, normalScale: new THREE.Vector2(0.82, 0.82),
+    roughnessMap: pbrOak.roughnessMap, aoMap: pbrOak.aoMap, aoMapIntensity: 0.85,
+    color: new THREE.Color(0x967252), roughness: 0.56, metalness: 0.02
+  });
+
+  // Smooth aged Venetian lime-plaster interior walls & refined matte ceiling (NO rocky bumps!)
+  const matInteriorPlaster = new THREE.MeshStandardMaterial({
+    map: pbrPlaster.map, normalMap: pbrPlaster.normalMap, normalScale: new THREE.Vector2(0.36, 0.36),
+    roughnessMap: pbrPlaster.roughnessMap, aoMap: pbrPlaster.aoMap, aoMapIntensity: 0.82,
+    color: new THREE.Color(0xebc99c),
+    emissive: new THREE.Color(0x9c5b1e), emissiveMap: pbrPlaster.map, emissiveIntensity: 0.52,
+    roughness: 0.92, metalness: 0.0
+  });
+
+  const matInteriorCeiling = new THREE.MeshStandardMaterial({
+    map: pbrPlaster.map, normalMap: pbrPlaster.normalMap, normalScale: new THREE.Vector2(0.16, 0.16),
+    roughnessMap: pbrPlaster.roughnessMap,
+    color: new THREE.Color(0xf0d6ae),
+    emissive: new THREE.Color(0xcc7d2a), emissiveMap: pbrPlaster.map, emissiveIntensity: 0.74,
+    roughness: 0.94, metalness: 0.0
+  });
+
+  const matBookshelf = new THREE.MeshStandardMaterial({
+    map: pbrBookshelf.map, normalMap: pbrBookshelf.normalMap, normalScale: new THREE.Vector2(1.05, 1.05),
+    roughnessMap: pbrBookshelf.roughnessMap, aoMap: pbrBookshelf.aoMap, aoMapIntensity: 0.9,
+    color: new THREE.Color(0xf6dfb8),
+    emissive: new THREE.Color(0xd48128), emissiveMap: pbrBookshelf.map, emissiveIntensity: 0.88,
+    roughness: 0.86, metalness: 0.02
+  });
+
+  const matPictureFrame = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x6e5329), roughness: 0.46, metalness: 0.72
+  });
+
+  const matAwning = new THREE.MeshStandardMaterial({
+    map: pbrAwning.map, normalMap: pbrAwning.normalMap, normalScale: new THREE.Vector2(1.05, 1.05),
+    roughnessMap: pbrAwning.roughnessMap, aoMap: pbrAwning.aoMap, aoMapIntensity: 0.85,
+    color: new THREE.Color(0xb86268),
+    emissive: new THREE.Color(0x3a120d), emissiveIntensity: 0.36,
+    roughness: 0.90, metalness: 0.0, side: THREE.DoubleSide
+  });
+
+  const matCastIron = new THREE.MeshStandardMaterial({
+    map: texCastIron, color: new THREE.Color(0x444a52),
+    roughness: 0.44, metalness: 0.74, envMapIntensity: 1.08
+  });
+
+  const matZincRidge = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x687685), roughness: 0.44, metalness: 0.56, envMapIntensity: 1.15
+  });
+
+  const matCopper = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x4a625c), roughness: 0.54, metalness: 0.62
+  });
+
+  const matBrass = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0xc49c54), roughness: 0.34, metalness: 0.86
+  });
+
+  const matMarbleWet = new THREE.MeshStandardMaterial({
+    map: texMarble, color: new THREE.Color(0xc2beb6),
+    roughness: 0.22, metalness: 0.04, envMapIntensity: 1.35
+  });
+
+  const matCounterMarble = new THREE.MeshStandardMaterial({
+    map: texMarble, color: new THREE.Color(0x9a948a),
+    roughness: 0.28, metalness: 0.04, envMapIntensity: 1.1
+  });
+
+  const matCurbGranite = addMasonryWeathering(new THREE.MeshStandardMaterial({
+    map: pbrFlagstone.map, normalMap: pbrFlagstone.normalMap, normalScale: new THREE.Vector2(1.0, 1.0),
+    roughnessMap: pbrFlagstone.roughnessMap, aoMap: pbrFlagstone.aoMap, aoMapIntensity: 0.9,
+    color: new THREE.Color(0x7e8389), roughness: 0.54, metalness: 0.04
+  }), 0.32, 0.35);
+
+  // Authentic deep charcoal-navy Parisian upper windows (vertical reflection gradient, ZERO flat blue cards!)
+  const matDarkWindowGlass = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x060b13), roughness: 0.24, metalness: 0.08, envMapIntensity: 0.85
+  });
+  matDarkWindowGlass.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nvarying vec2 vWinUv;`)
+      .replace('#include <uv_vertex>', `#include <uv_vertex>\nvWinUv = uv;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec2 vWinUv;`)
+      .replace('vec3 outgoingLight = totalDiffuse + totalSpecular + totalEmissiveRadiance;', /* glsl */`
+        vec3 outgoingLight = totalDiffuse + totalSpecular + totalEmissiveRadiance;
+        float skyGrad = smoothstep(0.18, 0.96, vWinUv.y);
+        float curtain = smoothstep(0.32, 0.05, abs(vWinUv.x - 0.5));
+        outgoingLight *= mix(0.28, 0.72, skyGrad);
+        outgoingLight += vec3(0.018, 0.028, 0.046) * skyGrad * (1.0 - curtain * 0.45);
+      `);
+  };
+
+  const matSubtleWarmWindow = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x3a2a1c), emissive: new THREE.Color(0xc87f3c), emissiveIntensity: 0.28, roughness: 0.85
+  });
+  const matWindowMullionCream = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x7c7a74), roughness: 0.86, metalness: 0.0
+  });
+  const matShutterGrey = new THREE.MeshStandardMaterial({
+    map: pbrOak.map, normalMap: pbrOak.normalMap, normalScale: new THREE.Vector2(0.75, 0.75),
+    color: new THREE.Color(0x8c908e), roughness: 0.86, metalness: 0.0
+  });
+  const matShutterDark = new THREE.MeshStandardMaterial({
+    map: pbrOak.map, normalMap: pbrOak.normalMap, normalScale: new THREE.Vector2(0.75, 0.75),
+    color: new THREE.Color(0x41524a), roughness: 0.84, metalness: 0.0
+  });
+  const matPotTerracotta = new THREE.MeshStandardMaterial({ color: 0x734d3d, roughness: 0.86 });
+  const matBoxFoliage = new THREE.MeshStandardMaterial({ color: 0x1b301f, roughness: 0.52, metalness: 0.0 });
+  const matDoorGreen = addMasonryWeathering(new THREE.MeshStandardMaterial({
+    map: pbrOak.map, normalMap: pbrOak.normalMap, normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: pbrOak.roughnessMap, color: new THREE.Color(0x28473b), roughness: 0.88, metalness: 0.02
+  }), 0.65, 0.40);
+
+  // --------------------------------------------------------------------------
+  // 8. CUSTOM GLSL TACTILE PARALLAX + WETNESS + GEOMETRIC SPECULAR AA + PUDDLES
+  // --------------------------------------------------------------------------
+  const wetShaderUniforms = {
+    uTime: { value: 0 },
+    uReflectMap: { value: reflectRT.texture },
+    uReflectMatrix: { value: reflectMatrix },
+    uDripLineA: { value: new THREE.Vector2(2.8, -4.5) },
+    uDripLineB: { value: new THREE.Vector2(1.8, -9.8) }
+  };
+
+  function createTactileWetGroundMaterial(pbrSet, isSidewalk = false) {
+    const mat = new THREE.MeshStandardMaterial({
+      map: pbrSet.map,
+      normalMap: pbrSet.normalMap,
+      normalScale: new THREE.Vector2(isSidewalk ? 0.85 : 1.60, isSidewalk ? 0.85 : 1.60),
+      roughnessMap: pbrSet.roughnessMap,
+      aoMap: pbrSet.aoMap,
+      aoMapIntensity: isSidewalk ? 0.90 : 1.0,
+      roughness: 0.88,
+      metalness: 0.02,
+      envMapIntensity: 1.15
+    });
+
+    const localHeightTex = pbrSet.heightMap;
+    // Calibrated so ~28-32% of road is sunken mirror puddles & ~70% is tactile wet granite setts
+    const localBias = isSidewalk ? -0.22 : -0.05;
+
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = wetShaderUniforms.uTime;
+      shader.uniforms.uReflectMap = wetShaderUniforms.uReflectMap;
+      shader.uniforms.uReflectMatrix = wetShaderUniforms.uReflectMatrix;
+      shader.uniforms.uHeightMap = { value: localHeightTex };
+      shader.uniforms.uPuddleBias = { value: localBias };
+      shader.uniforms.uIsSidewalk = { value: isSidewalk ? 1.0 : 0.0 };
+      shader.uniforms.uDripLineA = wetShaderUniforms.uDripLineA;
+      shader.uniforms.uDripLineB = wetShaderUniforms.uDripLineB;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          /* glsl */`#include <common>
+          uniform mat4 uReflectMatrix;
+          varying vec3 vWetWorldPos;
+          varying vec4 vReflectCoord;
+          varying vec2 vRawUv;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          /* glsl */`#include <worldpos_vertex>
+          vec4 wetWp = modelMatrix * vec4(transformed, 1.0);
+          vWetWorldPos = wetWp.xyz;
+          vReflectCoord = uReflectMatrix * vec4(wetWp.x, 0.0, wetWp.z, 1.0);
+          vRawUv = uv;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          /* glsl */`#include <common>
+          uniform float uTime;
+          uniform sampler2D uReflectMap;
+          uniform sampler2D uHeightMap;
+          uniform float uPuddleBias;
+          uniform float uIsSidewalk;
+          uniform vec2 uDripLineA;
+          uniform vec2 uDripLineB;
+          varying vec3 vWetWorldPos;
+          varying vec4 vReflectCoord;
+          varying vec2 vRawUv;
+
+          float wHash(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
+          }
+          vec2 wHash2(vec2 p) {
+            return vec2(wHash(p), wHash(p + vec2(37.17, 91.53)));
+          }
+          float wNoise(vec2 p) {
+            vec2 i = floor(p); vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(wHash(i), wHash(i + vec2(1.0, 0.0)), u.x),
+              mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }
+          float wFbm(vec2 p) {
+            float v = 0.0; float a = 0.5;
+            for (int i = 0; i < 3; i++) {
+              v += a * wNoise(p);
+              p = mat2(0.8, 0.6, -0.6, 0.8) * p * 2.02;
+              a *= 0.5;
+            }
+            return v;
+          }
+
+          vec2 computeRainRipples(vec2 wp, float time) {
+            vec2 grad = vec2(0.0);
+            for (int layer = 0; layer < 2; layer++) {
+              float scale = (layer == 0) ? 1.32 : 2.55;
+              float speed = (layer == 0) ? 0.58 : 0.90;
+              vec2 p = wp * scale + vec2(float(layer) * 19.3, float(layer) * 7.7);
+              vec2 baseCell = floor(p - 0.5);
+              vec2 f = p - baseCell;
+              for (int oy = 0; oy <= 1; oy++) {
+                for (int ox = 0; ox <= 1; ox++) {
+                  vec2 nb = baseCell + vec2(float(ox), float(oy));
+                  vec2 rnd = wHash2(nb + float(layer) * 41.0);
+                  float period = 1.25 + rnd.x * 1.05;
+                  float cycle = time * speed / period + rnd.y;
+                  float phase = fract(cycle);
+                  vec2 center = vec2(float(ox), float(oy)) + 0.20 + 0.60 * wHash2(nb * 1.7 + floor(cycle) * 13.7);
+                  vec2 d = f - center;
+                  float dist = length(d);
+                  float ringDist = dist - phase * 0.58;
+                  float env = exp(-ringDist * ringDist * 110.0) * (1.0 - phase) * (1.0 - phase) * smoothstep(0.0, 0.07, phase);
+                  grad += (d / (dist + 0.001)) * cos(ringDist * 40.0) * env * (layer == 0 ? 0.42 : 0.22);
+                }
+              }
+            }
+            // Awning drip ripples on café sidewalk
+            vec2 ab = uDripLineB - uDripLineA;
+            float tProj = clamp(dot(wp - uDripLineA, ab) / max(dot(ab, ab), 0.001), 0.0, 1.0);
+            float segIdx = floor(tProj * 7.0);
+            vec2 dripPt = mix(uDripLineA, uDripLineB, (segIdx + 0.5) / 7.0);
+            float dPhase = fract(time * 0.78 + wHash(vec2(segIdx, 9.1)));
+            vec2 dd = wp - dripPt;
+            float dLen = length(dd);
+            float dRing = dLen - dPhase * 0.40;
+            float dEnv = exp(-dRing * dRing * 140.0) * (1.0 - dPhase) * smoothstep(0.0, 0.05, dPhase);
+            grad += (dd / (dLen + 0.001)) * cos(dRing * 44.0) * dEnv * 0.42;
+            return grad;
+          }`
+        )
+        .replace(
+          '#include <map_fragment>',
+          /* glsl */`#include <map_fragment>
+          // Tactile 1-step height-relief parallax micro-depth on cobblestone UVs (zero extra triangles!)
+          vec3 camVecW = cameraPosition - vWetWorldPos;
+          float camDistW = length(camVecW);
+          vec3 camToFragW = camVecW / max(camDistW, 0.001);
+          float rawH = texture2D(uHeightMap, vRawUv).r;
+          float paraAtten = smoothstep(26.0, 4.0, camDistW);
+          vec2 paraUv = vRawUv + camToFragW.xz * ((rawH - 0.5) * (uIsSidewalk > 0.5 ? 0.007 : 0.020) * paraAtten);
+          float stoneH = texture2D(uHeightMap, paraUv).r;
+          vec3 paraAlbedo = texture2D(map, paraUv).rgb;
+          diffuseColor.rgb = mix(diffuseColor.rgb, paraAlbedo, 0.75 * paraAtten);
+
+          // World-space macro organic puddle basins + gutter drainage hollows (perturbed edges follow cobbles!)
+          float basinNoise = wFbm(vWetWorldPos.xz * 0.24 + vec2(3.1, 7.4));
+          float basinDetail = wNoise(vWetWorldPos.xz * 0.78 + vec2(11.7, 2.3));
+          vec2 warpPos = vWetWorldPos.xz + (vec2(basinNoise, basinDetail) - 0.5) * 1.65;
+
+          // Hero photographic puddles: organic foreground hollow, mid-street basin, and café corner mirror!
+          float dCafePool = length((warpPos - vec2(1.10, -3.4)) * vec2(0.42, 0.25));
+          float dMidPool  = length((warpPos - vec2(-0.55, 6.2)) * vec2(0.42, 0.28));
+          float dForePool = length((warpPos - vec2(0.12, 16.0)) * vec2(0.35, 0.48));
+          float heroPool = max(
+            smoothstep(1.38, 0.16, dCafePool) * 0.42,
+            max(smoothstep(1.26, 0.18, dMidPool) * 0.30, smoothstep(1.32, 0.18, dForePool) * 0.42)
+          );
+
+          float waterLevel = basinNoise * 0.56 + basinDetail * 0.24 + heroPool + uPuddleBias;
+          // Deep standing puddles submerge the cobblestone relief cleanly so water surface is truly flat
+          float puddleDepth = clamp((waterLevel - stoneH * 0.76) * 3.6, 0.0, 1.0);
+          float puddleMask = smoothstep(0.14, 0.56, puddleDepth);
+          float deepWater  = smoothstep(0.32, 0.78, puddleDepth);
+          float dampMask   = smoothstep(0.0, 0.50, waterLevel - stoneH * 0.20 + 0.48);
+
+          // Deep stone porosity darkening + crevice micro-shadowing; submerged cobbles darken cleanly under water
+          float creviceShade = mix(0.68, 1.05, smoothstep(0.14, 0.65, stoneH));
+          diffuseColor.rgb *= mix(creviceShade, 0.62, deepWater) * mix(0.86, 0.42, clamp(dampMask * 0.58 + puddleMask * 0.52, 0.0, 1.0));
+          vec2 rippleGrad = computeRainRipples(vWetWorldPos.xz, uTime) * (0.06 + puddleMask * 0.94);`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          /* glsl */`#include <roughnessmap_fragment>
+          // Smooth wet sheen on flagstones/cobbles (no salt-and-pepper sparkle noise!)
+          float minStoneR = uIsSidewalk > 0.5 ? 0.26 : 0.21;
+          float dampRough = mix(roughnessFactor, clamp(roughnessFactor * 0.58, minStoneR, 0.38), dampMask * 0.82);
+          float distRoughPad = smoothstep(8.0, 32.0, camDistW) * 0.16;
+          roughnessFactor = mix(clamp(dampRough + distRoughPad, minStoneR, 0.85), 0.014, puddleMask);`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          /* glsl */`#include <normal_fragment_maps>
+          // Distance-adaptive normal attenuation + Valve/UE5 Geometric Specular AA kills pixel glitter!
+          vec3 flatViewN = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+          float distFlat = smoothstep(10.0, 34.0, camDistW) * 0.52;
+          normal = normalize(mix(normal, flatViewN, distFlat));
+
+          vec3 dNdx = dFdx(normal);
+          vec3 dNdy = dFdy(normal);
+          float normalVar = clamp(dot(dNdx, dNdx) + dot(dNdy, dNdy), 0.0, 1.0);
+          roughnessFactor = mix(clamp(roughnessFactor + sqrt(normalVar) * 0.44, 0.19, 0.92), 0.014, puddleMask);
+
+          vec3 worldPuddleN = normalize(vec3(-rippleGrad.x * 0.56, 1.0, -rippleGrad.y * 0.56));
+          vec3 viewPuddleN = normalize((viewMatrix * vec4(worldPuddleN, 0.0)).xyz);
+          normal = normalize(mix(normal, viewPuddleN, smoothstep(0.06, 0.62, puddleMask)));`
+        )
+        .replace(
+          'vec3 outgoingLight = totalDiffuse + totalSpecular + totalEmissiveRadiance;',
+          /* glsl */`vec3 outgoingLight = totalDiffuse + totalSpecular + totalEmissiveRadiance;
+
+          vec2 reflUV = (vReflectCoord.xy / max(vReflectCoord.w, 0.0001)) * 0.5 + 0.5;
+          vec2 stoneSlope = vec2(normal.x, normal.y) * (1.0 - puddleMask) * 0.020;
+          vec2 distortedUV = clamp(reflUV + rippleGrad * (0.015 + puddleMask * 0.036) + stoneSlope, vec2(0.002), vec2(0.998));
+          vec3 planarRefl = texture2D(uReflectMap, distortedUV).rgb;
+
+          vec3 viewDirN = normalize(vViewPosition);
+          float NdotV = clamp(dot(normal, viewDirN), 0.0, 1.0);
+          float fresnel = 0.032 + 0.968 * pow(1.0 - NdotV, 4.2);
+
+          // Ultra-subtle directional grazing rim glint on sky-facing half of raindrop ripples (ZERO chalky white circles!)
+          float dirSlope = max(dot(rippleGrad, normalize(vec2(0.35, -0.92))), 0.0);
+          float rippleGlint = smoothstep(0.08, 0.34, dirSlope) * puddleMask * smoothstep(18.0, 3.0, camDistW);
+          vec3 rippleHighlight = (planarRefl * 0.35 + vec3(0.16, 0.22, 0.30)) * rippleGlint * 0.14;
+
+          // True liquid mirror reflections inside sunken puddles + silky elongated wet sheen on stone crowns & wet flagstone sidewalks!
+          float stoneWetSheen = (1.0 - puddleMask) * dampMask * smoothstep(0.24, 0.78, stoneH) * fresnel * (uIsSidewalk > 0.5 ? 0.56 : 0.36);
+          float puddleReflW = puddleMask * clamp(fresnel * 1.45 + 0.28, 0.0, 0.96);
+          float reflWeight = clamp(puddleReflW + stoneWetSheen, 0.0, 0.96) * mix(1.0, 0.84, uIsSidewalk);
+
+          outgoingLight = mix(outgoingLight, planarRefl * 0.95, reflWeight) + rippleHighlight;`
+        );
+    };
+    return mat;
+  }
+
+  const matCobbleWet = createTactileWetGroundMaterial(pbrCobble, false);
+  const matSidewalkWet = createTactileWetGroundMaterial(pbrFlagstone, true);
+
+  // --------------------------------------------------------------------------
+  // 9. CRYSTAL-CLEAR WET PARISIAN CAFÉ GLASS (WARM INTERIOR SHINES AT ALL ANGLES!)
+  // --------------------------------------------------------------------------
+  const cafeGlassUniforms = {
+    uTime: { value: 0 },
+    uSkyCol: { value: new THREE.Color(0x304d73) }
+  };
+
+  const matCafeGlass = new THREE.ShaderMaterial({
+    uniforms: cafeGlassUniforms,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */`
+      varying vec2 vUv; varying vec3 vWorldPos; varying vec3 vWorldNormal;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform float uTime; uniform vec3 uSkyCol;
+      varying vec2 vUv; varying vec3 vWorldPos; varying vec3 vWorldNormal;
+
+      float h1(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float rainTrickle(vec2 uv, float t) {
+        vec2 g = uv * vec2(26.0, 5.0);
+        vec2 id = floor(g);
+        vec2 f = fract(g) - 0.5;
+        float r = h1(id);
+        float fall = fract(t * (0.04 + r * 0.05) + r * 6.28);
+        float y = 0.42 - fall * 0.84;
+        float drop = smoothstep(0.055, 0.012, length((f - vec2((r - 0.5) * 0.5, y)) * vec2(1.3, 1.0)));
+        float trail = smoothstep(0.025, 0.005, abs(f.x - (r - 0.5) * 0.5)) * smoothstep(y, y + 0.25, f.y) * smoothstep(y + 0.30, y + 0.05, f.y) * 0.35;
+        return (drop + trail) * step(0.76, r);
+      }
+
+      void main() {
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 N = normalize(vWorldNormal);
+        if (!gl_FrontFacing) N = -N;
+
+        float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+        float trickle = rainTrickle(vUv, uTime);
+        float edge = smoothstep(0.06, 0.0, min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y))) * 0.08;
+
+        // Subtle warm-amber interior mist transmission blended with cool wet glass reflection so café glows like a jewel box from down the street!
+        vec3 warmMist = vec3(1.0, 0.64, 0.24) * (0.44 + 0.40 * smoothstep(0.0, 0.7, vUv.y));
+        vec3 col = mix(warmMist, uSkyCol * 0.58, fresnel * 0.40) + vec3(0.92, 0.78, 0.56) * trickle * 0.22;
+        float alpha = clamp(0.035 + fresnel * 0.13 + edge + trickle * 0.055, 0.03, 0.18);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
+  });
+
+  // --------------------------------------------------------------------------
+  // 10. CURVED COBBLESTONE STREET, CURBS, YORKSTONE SIDEWALKS & SIDE ALLEY
+  // --------------------------------------------------------------------------
+  const reflectHiddenGroup = new THREE.Group();
+  const streetStaticGroup = new THREE.Group();
+  scene.add(reflectHiddenGroup);
+  scene.add(streetStaticGroup);
+
+  function buildCurvedStripGeometry(zStart, zEnd, segments, offsetLeft, offsetRight, yLeft, yRight, crownHeight, uvScaleU, uvScaleV) {
+    const cols = 12;
+    const positions = [], uvs = [], indices = [];
+    for (let i = 0; i <= segments; i++) {
+      const z = lerp(zStart, zEnd, i / segments);
+      const f = streetFrame(z);
+      for (let j = 0; j <= cols; j++) {
+        const s = j / cols;
+        const lat = lerp(offsetLeft, offsetRight, s);
+        const crown = crownHeight * Math.sin(s * Math.PI);
+        positions.push(f.cx + f.rightX * lat, lerp(yLeft, yRight, s) + crown, z + f.rightZ * lat);
+        uvs.push(s * Math.abs(offsetRight - offsetLeft) * uvScaleU, (zStart - z) * uvScaleV);
+      }
+    }
+    const stride = cols + 1;
+    for (let i = 0; i < segments; i++) {
+      for (let j = 0; j < cols; j++) {
+        const a = i * stride + j, b = a + 1, c = (i + 1) * stride + j, d = c + 1;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute('uv2', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  const roadMesh = new THREE.Mesh(
+    buildCurvedStripGeometry(34, -56, 120, -ROAD_HALF - 0.1, ROAD_HALF + 0.1, -0.014, -0.014, 0.042, 0.54, 0.54),
+    matCobbleWet
+  );
+  roadMesh.receiveShadow = true;
+  reflectHiddenGroup.add(roadMesh);
+
+  // Side alley cobblestones seamlessly branching right behind CAFÉ LIBRAIRIE
+  {
+    const alleyOrigin = streetPoint(-13.4, ROAD_HALF - 0.15, 0);
+    const fAlley = streetFrame(-13.4);
+    const alleyGeo = new THREE.PlaneGeometry(25, 7.2, 16, 4);
+    alleyGeo.rotateX(-Math.PI / 2);
+    const uv = alleyGeo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 25 * 0.54, uv.getY(i) * 7.2 * 0.54);
+    alleyGeo.setAttribute('uv2', uv.clone());
+    const alleyMesh = new THREE.Mesh(alleyGeo, matCobbleWet);
+    alleyMesh.position.set(alleyOrigin.x + fAlley.rightX * 12.2, -0.012, alleyOrigin.z + fAlley.rightZ * 12.2);
+    alleyMesh.rotation.y = Math.atan2(-fAlley.rightZ, fAlley.rightX);
+    alleyMesh.receiveShadow = true;
+    reflectHiddenGroup.add(alleyMesh);
+  }
+
+  for (const geo of [
+    buildCurvedStripGeometry(34, -56, 90, -SIDEWALK_OUTER - 0.5, -ROAD_HALF, CURB_HEIGHT, CURB_HEIGHT, 0.006, 0.42, 0.42),
+    buildCurvedStripGeometry(34, -10.5, 50, ROAD_HALF, SIDEWALK_OUTER + 1.4, CURB_HEIGHT, CURB_HEIGHT, 0.006, 0.42, 0.42),
+    buildCurvedStripGeometry(-16.0, -56, 45, ROAD_HALF, SIDEWALK_OUTER + 0.6, CURB_HEIGHT, CURB_HEIGHT, 0.006, 0.42, 0.42)
+  ]) {
+    const sw = new THREE.Mesh(geo, matSidewalkWet);
+    sw.receiveShadow = true;
+    reflectHiddenGroup.add(sw);
+  }
+
+  // Wrapping wet flagstone side-alley sidewalks & rounded Parisian granite corner curb at CAFÉ LIBRAIRIE!
+  {
+    const fAlley = streetFrame(-10.5);
+    const cornerBase = streetPoint(-10.5, ROAD_HALF, CURB_HEIGHT);
+    const sideSwGeo = new THREE.PlaneGeometry(14.5, 1.85, 10, 2);
+    sideSwGeo.rotateX(-Math.PI / 2);
+    const uvS = sideSwGeo.attributes.uv;
+    for (let i = 0; i < uvS.count; i++) uvS.setXY(i, uvS.getX(i) * 14.5 * 0.42, uvS.getY(i) * 1.85 * 0.42);
+    sideSwGeo.setAttribute('uv2', uvS.clone());
+    const sideSw = new THREE.Mesh(sideSwGeo, matSidewalkWet);
+    sideSw.position.set(cornerBase.x + fAlley.rightX * 7.8 + fAlley.fwdX * 0.88, CURB_HEIGHT, cornerBase.z + fAlley.rightZ * 7.8 + fAlley.fwdZ * 0.88);
+    sideSw.rotation.y = Math.atan2(-fAlley.rightZ, fAlley.rightX);
+    sideSw.receiveShadow = true;
+    reflectHiddenGroup.add(sideSw);
+
+    // Opposite side of side-alley sidewalk (in front of brick building)
+    const fAlleyN = streetFrame(-16.0);
+    const cornerN = streetPoint(-16.0, ROAD_HALF, CURB_HEIGHT);
+    const sideSwN = new THREE.Mesh(sideSwGeo.clone(), matSidewalkWet);
+    sideSwN.position.set(cornerN.x + fAlleyN.rightX * 7.8 - fAlleyN.fwdX * 0.88, CURB_HEIGHT, cornerN.z + fAlleyN.rightZ * 7.8 - fAlleyN.fwdZ * 0.88);
+    sideSwN.rotation.y = Math.atan2(-fAlleyN.rightZ, fAlleyN.rightX);
+    sideSwN.receiveShadow = true;
+    reflectHiddenGroup.add(sideSwN);
+  }
+
+  // Granite curbs (InstancedMesh) including rounded corner curve into the side alley!
+  {
+    const curbBlockGeo = new THREE.BoxGeometry(CURB_WIDTH, CURB_HEIGHT + 0.06, 0.96);
+    const matrices = [];
+    const dummy = new THREE.Object3D();
+    const addCurbRun = (zFrom, zTo, sideSign) => {
+      for (let z = zFrom; z >= zTo; z -= 0.99) {
+        const f = streetFrame(z);
+        const lat = sideSign * (ROAD_HALF + CURB_WIDTH * 0.45);
+        dummy.position.set(f.cx + f.rightX * lat, CURB_HEIGHT * 0.5 - 0.02, z + f.rightZ * lat);
+        dummy.rotation.set(0, f.yaw, 0);
+        dummy.updateMatrix();
+        matrices.push(dummy.matrix.clone());
+      }
+    };
+    addCurbRun(33, -55, -1);
+    addCurbRun(33, -10.3, +1);
+    addCurbRun(-16.2, -55, +1);
+
+    // Rounded Parisian corner curb + side-alley curb run beside CAFÉ LIBRAIRIE
+    const fC = streetFrame(-10.5);
+    const pC = streetPoint(-10.5, ROAD_HALF + CURB_WIDTH * 0.45, CURB_HEIGHT * 0.5 - 0.02);
+    for (let k = 0; k < 12; k++) {
+      const dist = 0.65 + k * 0.98;
+      dummy.position.set(pC.x + fC.rightX * dist + fC.fwdX * 0.12, CURB_HEIGHT * 0.5 - 0.02, pC.z + fC.rightZ * dist + fC.fwdZ * 0.12);
+      dummy.rotation.set(0, Math.atan2(-fC.rightZ, fC.rightX) + Math.PI * 0.5, 0);
+      dummy.updateMatrix();
+      matrices.push(dummy.matrix.clone());
+    }
+    const inst = new THREE.InstancedMesh(curbBlockGeo, matCurbGranite, matrices.length);
+    inst.castShadow = true; inst.receiveShadow = true;
+    matrices.forEach((m, i) => inst.setMatrixAt(i, m));
+    streetStaticGroup.add(inst);
+  }
+
+  // --------------------------------------------------------------------------
+  // 11. CLEAN, MONUMENTAL PARISIAN TOWNHOUSE BUILDER (LEAN TRIS, MAX DEPTH!)
+  // --------------------------------------------------------------------------
+  function createParisianWindow(w, h, opts = {}) {
+    const g = new THREE.Group();
+    const { warm = false, shutters = true, shutterMat = matShutterGrey, balcony = false, grille = false, planter = false } = opts;
+
+    // Deeply recessed window pane (dark wet reflective glass, or rare subtle warm curtain)
+    const pane = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.06, h - 0.06), warm ? matSubtleWarmWindow : matDarkWindowGlass);
+    pane.position.set(0, 0, 0.022);
+    g.add(pane);
+
+    // Delicate Parisian off-white painted wooden French casement sash & muntins (clean, lean geometry!)
+    const vCenter = new THREE.Mesh(new THREE.BoxGeometry(0.036, h - 0.04, 0.04), matWindowMullionCream);
+    vCenter.position.set(0, 0, 0.042);
+    g.add(vCenter);
+    for (const hy of [-0.20, 0.20]) {
+      const hBar = new THREE.Mesh(new THREE.BoxGeometry(w - 0.06, 0.028, 0.036), matWindowMullionCream);
+      hBar.position.set(0, h * hy, 0.042);
+      g.add(hBar);
+    }
+
+    // Authentic historic wrought-iron security grille on ground-floor windows (matching ref_street_hero!)
+    if (grille) {
+      const gBars = 5;
+      for (let i = 1; i < gBars; i++) {
+        const gx = lerp(-w * 0.45, w * 0.45, i / gBars);
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.018, h - 0.04, 0.018), matCastIron);
+        bar.position.set(gx, 0, 0.12); g.add(bar);
+      }
+      for (const gy of [-0.28, 0.28]) {
+        const hG = new THREE.Mesh(new THREE.BoxGeometry(w - 0.04, 0.020, 0.020), matCastIron);
+        hG.position.set(0, h * gy, 0.12); g.add(hG);
+      }
+    }
+
+    // Clean deep carved stone reveal surround (4 crisp blocks instead of 15 noisy little cubes!)
+    const jambW = 0.11;
+    const leftJ = new THREE.Mesh(new THREE.BoxGeometry(jambW, h + 0.06, 0.19), matLimestoneTrim);
+    leftJ.position.set(-w * 0.5 - jambW * 0.42, 0, 0.095);
+    leftJ.castShadow = true; g.add(leftJ);
+    const rightJ = leftJ.clone(); rightJ.position.x = w * 0.5 + jambW * 0.42; g.add(rightJ);
+
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(w + 0.30, 0.16, 0.22), matLimestoneTrim);
+    lintel.position.set(0, h * 0.5 + 0.07, 0.11);
+    lintel.castShadow = true; g.add(lintel);
+
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(w + 0.34, 0.11, 0.26), matLimestoneTrim);
+    sill.position.set(0, -h * 0.5 - 0.05, 0.13);
+    sill.castShadow = true; sill.receiveShadow = true; g.add(sill);
+
+    // Clean weathered wooden shutters (textured panels — zero wasted louver sub-boxes!)
+    if (shutters) {
+      const shW = w * 0.44;
+      for (const sgn of [-1, 1]) {
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(shW, h - 0.02, 0.038), shutterMat);
+        panel.position.set(sgn * (w * 0.5 + 0.10 + shW * 0.48), 0, 0.16);
+        panel.rotation.y = sgn * 0.12;
+        panel.castShadow = true;
+        g.add(panel);
+      }
+    }
+
+    // Delicate dark matte wrought-iron Parisian Juliet balcony railing with classic Haussmann scroll rings!
+    if (balcony) {
+      const balW = w + 0.24;
+      const railH = 0.78;
+      const zR = 0.26;
+      const topR = new THREE.Mesh(new THREE.BoxGeometry(balW, 0.032, 0.032), matCastIron);
+      topR.position.set(0, -h * 0.5 + railH, zR); g.add(topR);
+      const midR = new THREE.Mesh(new THREE.BoxGeometry(balW, 0.020, 0.022), matCastIron);
+      midR.position.set(0, -h * 0.5 + railH - 0.16, zR); g.add(midR);
+      const botR = new THREE.Mesh(new THREE.BoxGeometry(balW, 0.028, 0.028), matCastIron);
+      botR.position.set(0, -h * 0.5 + 0.06, zR); g.add(botR);
+      const bars = 7;
+      for (let i = 0; i <= bars; i++) {
+        const bx = lerp(-balW * 0.48, balW * 0.48, i / bars);
+        const b = new THREE.Mesh(new THREE.BoxGeometry(0.020, railH - 0.06, 0.020), matCastIron);
+        b.position.set(bx, -h * 0.5 + railH * 0.5 + 0.03, zR); g.add(b);
+      }
+      // Signature Parisian decorative iron scroll medallions inside the balcony fretwork
+      for (const rx of [-balW * 0.28, 0, balW * 0.28]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(rx === 0 ? 0.145 : 0.105, 0.011, 6, 12), matCastIron);
+        ring.position.set(rx, -h * 0.5 + railH * 0.44, zR); g.add(ring);
+      }
+      // Occasional weathered terracotta Parisian window-box planter tucked behind the iron railing
+      if (planter) {
+        const box = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.14, 0.15), matPotTerracotta);
+        box.position.set(0, -h * 0.5 + 0.08, 0.16); g.add(box);
+        for (const [fx, fy, fr] of [[-0.20, 0.18, 0.11], [0.0, 0.21, 0.13], [0.20, 0.17, 0.11]]) {
+          const tuft = new THREE.Mesh(new THREE.DodecahedronGeometry(fr, 0), matBoxFoliage);
+          tuft.scale.set(1.15, 0.85, 0.90);
+          tuft.position.set(fx, -h * 0.5 + fy, 0.17); g.add(tuft);
+        }
+      }
+    }
+    return g;
+  }
+
+  function createParisianDoorway(w = 1.28, h = 2.65) {
+    const g = new THREE.Group();
+    const step = new THREE.Mesh(new THREE.BoxGeometry(w + 0.46, 0.14, 0.42), matCurbGranite);
+    step.position.set(0, 0.07, 0.21); step.receiveShadow = true; g.add(step);
+
+    // Tall weathered bottle-green / dark oak Parisian porte-cochère door
+    const door = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.07), matDoorGreen);
+    door.position.set(0, h * 0.5 + 0.12, 0.04); g.add(door);
+
+    for (const sx of [-0.07, 0.07]) {
+      const handle = new THREE.Mesh(new THREE.SphereGeometry(0.032, 6, 6), matBrass);
+      handle.position.set(sx, 1.18, 0.10); g.add(handle);
+    }
+    // Small tarnished brass Parisian intercom/bellplate on the right pilaster
+    const bellPlate = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.13, 0.015), matBrass);
+    bellPlate.position.set(w * 0.5 + 0.09, 1.38, 0.265); g.add(bellPlate);
+
+    for (const sgn of [-1, 1]) {
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.20, h + 0.42, 0.26), matLimestoneTrim);
+      pil.position.set(sgn * (w * 0.5 + 0.09), (h + 0.42) * 0.5 + 0.10, 0.13); pil.castShadow = true; g.add(pil);
+    }
+    // Stepped carved limestone frieze + central keystone block + projecting cornice hood
+    const frieze = new THREE.Mesh(new THREE.BoxGeometry(w + 0.40, 0.24, 0.26), matLimestoneTrim);
+    frieze.position.set(0, h + 0.22, 0.14); frieze.castShadow = true; g.add(frieze);
+    const keystone = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.30, 0.32), matLimestoneTrim);
+    keystone.position.set(0, h + 0.24, 0.17); keystone.castShadow = true; g.add(keystone);
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.66, 0.20, 0.38), matLimestoneTrim);
+    cornice.position.set(0, h + 0.44, 0.19); cornice.castShadow = true; g.add(cornice);
+    return g;
+  }
+
+  function buildTownhouse(opts) {
+    const { width = 7.0, depth = 7.2, stories = 3, wallMat = matLimestoneWarm, shutterMat = matShutterGrey, seed = 100, hasDownspout = true, hasBalconies = true } = opts;
+    const rng = mulberry32(seed);
+    const g = new THREE.Group();
+    const floorH = [3.65, 3.30, 3.00];
+    let totalH = 0;
+    for (let s = 0; s < stories; s++) totalH += floorH[s % floorH.length];
+
+    // Main masonry body
+    const body = new THREE.Mesh(new THREE.BoxGeometry(width, totalH, depth), wallMat);
+    body.position.set(0, totalH * 0.5, -depth * 0.5);
+    body.castShadow = true; body.receiveShadow = true;
+    g.add(body);
+
+    // Subtle stone base plinth
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(width + 0.06, 0.62, 0.12), matCurbGranite);
+    plinth.position.set(0, 0.31, 0.04); plinth.receiveShadow = true; g.add(plinth);
+
+    // Clean architectural string courses & projecting roof cornice (no cluttered tiny cubes!)
+    let accY = 0;
+    for (let s = 0; s < stories; s++) {
+      accY += floorH[s % floorH.length];
+      const isTop = s === stories - 1;
+      const band = new THREE.Mesh(
+        new THREE.BoxGeometry(width + (isTop ? 0.30 : 0.10), isTop ? 0.26 : 0.14, isTop ? 0.42 : 0.16),
+        matLimestoneTrim
+      );
+      band.position.set(0, accY - 0.04, isTop ? 0.20 : 0.08);
+      band.castShadow = true; band.receiveShadow = true;
+      g.add(band);
+    }
+
+    const bays = Math.max(2, Math.round(width / 2.35));
+    const baySpacing = width / (bays + 0.35);
+    const doorBay = Math.floor(rng() * bays);
+
+    // Ground floor: Parisian entrance door + tall iron-grated windows
+    for (let b = 0; b < bays; b++) {
+      const bx = (b - (bays - 1) * 0.5) * baySpacing;
+      if (b === doorBay) {
+        const door = createParisianDoorway(1.24, 2.55);
+        door.position.set(bx, 0, 0); g.add(door);
+      } else {
+        const win = createParisianWindow(1.16, 1.92, { warm: rng() < 0.08, shutters: false, balcony: false, grille: true });
+        win.position.set(bx, 1.92, 0); g.add(win);
+      }
+    }
+
+    // Upper floors: tall French casement windows (85% dark wet reflective glass, 15% subtle warm!)
+    let curY = floorH[0];
+    for (let s = 1; s < stories; s++) {
+      const fh = floorH[s % floorH.length];
+      for (let b = 0; b < bays; b++) {
+        const bx = (b - (bays - 1) * 0.5) * baySpacing;
+        const win = createParisianWindow(s === 1 ? 1.12 : 1.02, s === 1 ? 2.04 : 1.62, {
+          warm: rng() < 0.14,
+          shutters: rng() < 0.72,
+          shutterMat,
+          balcony: hasBalconies && s === 1,
+          planter: hasBalconies && s === 1 && rng() < 0.36
+        });
+        win.position.set(bx, curY + fh * 0.50, 0); g.add(win);
+      }
+      curY += fh;
+    }
+
+    // Wet Parisian sloped slate mansard roof + signature pale zinc ridge cap & standing-seam zinc ribs
+    const roofH = 2.65 + rng() * 0.75;
+    const roofShape = new THREE.Shape();
+    roofShape.moveTo(0, 0); roofShape.lineTo(depth, 0); roofShape.lineTo(depth - 0.9, roofH); roofShape.lineTo(1.20, roofH); roofShape.closePath();
+    const roofGeo = new THREE.ExtrudeGeometry(roofShape, { depth: width + 0.14, bevelEnabled: false });
+    roofGeo.rotateY(Math.PI / 2);
+    const roof = new THREE.Mesh(roofGeo, matWetSlate);
+    roof.position.set(-(width + 0.14) * 0.5, totalH + 0.05, 0.10);
+    roof.castShadow = true; roof.receiveShadow = true;
+    g.add(roof);
+    const zincRidge = new THREE.Mesh(new THREE.BoxGeometry(width + 0.22, 0.09, 0.14), matZincRidge);
+    zincRidge.position.set(0, totalH + roofH + 0.06, -1.10);
+    g.add(zincRidge);
+
+    // Subtle Parisian standing-seam zinc mansard ribs catching cool twilight zenith reflection
+    const seamLen = Math.hypot(1.20, roofH);
+    const seamPitch = Math.atan2(1.20, roofH);
+    const seamCount = Math.max(3, Math.round(width / 1.45));
+    for (let si = 0; si <= seamCount; si++) {
+      const sx = lerp(-width * 0.49, width * 0.49, si / seamCount);
+      const seam = new THREE.Mesh(new THREE.BoxGeometry(0.036, seamLen, 0.042), matZincRidge);
+      seam.rotation.x = -seamPitch;
+      seam.position.set(sx, totalH + 0.05 + roofH * 0.5, 0.10 - 0.58);
+      g.add(seam);
+    }
+
+    // Classic zinc-capped Parisian mansard dormers with crisp French mullions
+    const dormerCount = Math.max(1, bays - 1);
+    for (let d = 0; d < dormerCount; d++) {
+      const dx = (d - (dormerCount - 1) * 0.5) * (width / (dormerCount + 0.6));
+      const dormer = new THREE.Group();
+      dormer.add(new THREE.Mesh(new THREE.BoxGeometry(0.98, 1.32, 1.08), matLimestoneTrim));
+      const dCap = new THREE.Mesh(new THREE.ConeGeometry(0.78, 0.48, 4), matZincRidge);
+      dCap.rotation.y = Math.PI * 0.25; dCap.position.y = 0.88; dormer.add(dCap);
+      const dPane = new THREE.Mesh(new THREE.PlaneGeometry(0.66, 0.92), rng() < 0.10 ? matSubtleWarmWindow : matDarkWindowGlass);
+      dPane.position.set(0, -0.02, 0.55); dormer.add(dPane);
+      const dV = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.92, 0.03), matWindowMullionCream);
+      dV.position.set(0, -0.02, 0.56); dormer.add(dV);
+      const dH = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.026, 0.03), matWindowMullionCream);
+      dH.position.set(0, -0.02, 0.56); dormer.add(dH);
+      dormer.position.set(dx, totalH + 0.98, -0.56);
+      g.add(dormer);
+    }
+
+    // Iconic Parisian multi-flue chimney stack with 4-5 staggered terracotta chimney pots!
+    const chim = new THREE.Group();
+    const chimW = 1.28 + rng() * 0.32;
+    chim.add(new THREE.Mesh(new THREE.BoxGeometry(chimW, 2.35, 0.72), wallMat));
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(chimW + 0.14, 0.14, 0.84), matLimestoneTrim);
+    cap.position.y = 1.20; chim.add(cap);
+    const potCount = rng() < 0.5 ? 4 : 5;
+    for (let pi = 0; pi < potCount; pi++) {
+      const px = lerp(-chimW * 0.36, chimW * 0.36, pi / (potCount - 1));
+      const pH = 0.34 + rng() * 0.18;
+      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.098, pH, 6), matPotTerracotta);
+      pot.position.set(px, 1.27 + pH * 0.5, (pi % 2 - 0.5) * 0.08);
+      chim.add(pot);
+    }
+    chim.position.set((rng() - 0.5) * (width * 0.42), totalH + roofH + 0.48, -2.5);
+    g.add(chim);
+
+    // Oxidized copper rain gutter & vertical downspout
+    const gutter = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, width + 0.22, 8, 1, false, 0, Math.PI), matCopper);
+    gutter.rotation.z = Math.PI * 0.5; gutter.rotation.x = Math.PI * 0.5;
+    gutter.position.set(0, totalH + 0.04, 0.30); g.add(gutter);
+
+    if (hasDownspout) {
+      const dsX = (rng() < 0.5 ? -1 : 1) * (width * 0.485);
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, totalH - 0.35, 8), matCopper);
+      pipe.position.set(dsX, (totalH - 0.35) * 0.5 + 0.24, 0.12); pipe.castShadow = true; g.add(pipe);
+      const shoe = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.28, 6), matCopper);
+      shoe.position.set(dsX, 0.18, 0.20); shoe.rotation.x = 0.65; g.add(shoe);
+    }
+    return g;
+  }
+
+  // --------------------------------------------------------------------------
+  // 12. HERO CORNER CAFÉ LIBRAIRIE (MODELED DIRECTLY FROM REF_CAFE_CLOSEUP!)
+  // --------------------------------------------------------------------------
+  const heroCafeLights = [];
+  let hangingSignPivot = null;
+  const awningDripPoints = [];
+  const bulbEmissiveMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(4.2, 2.5, 0.98) });
+  const shadeMilkGlassMat = new THREE.MeshStandardMaterial({
+    color: 0xffe4b4, emissive: new THREE.Color(0xffb454), emissiveIntensity: 1.55, roughness: 0.32, side: THREE.DoubleSide
+  });
+
+  function buildHeroCornerCafe() {
+    const cafe = new THREE.Group();
+    const W = 8.4, D = 7.4, gH = 4.05;
+
+    // A. GENUINE 360° WALK-IN 3D BOOKSHOP & CAFÉ INTERIOR
+    const room = new THREE.Group();
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.25, D - 0.25), matOakFloor);
+    floor.rotation.x = -Math.PI * 0.5; floor.position.set(0, 0.04, -D * 0.5); floor.receiveShadow = true;
+    room.add(floor);
+
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.25, D - 0.25), matInteriorCeiling);
+    ceil.rotation.x = Math.PI * 0.5; ceil.position.set(0, gH - 0.05, -D * 0.5);
+    room.add(ceil);
+
+    // Molded dark oak ceiling beams
+    for (let bz = -1.3; bz >= -D + 1.0; bz -= 1.8) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(W - 0.35, 0.20, 0.16), matOakDark);
+      beam.position.set(0, gH - 0.14, bz); room.add(beam);
+    }
+
+    // Warm aged Venetian plaster interior walls
+    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.2, gH), matInteriorPlaster);
+    backWall.position.set(0, gH * 0.5, -D + 0.14); room.add(backWall);
+    const rightIntWall = new THREE.Mesh(new THREE.PlaneGeometry(D - 0.2, gH), matInteriorPlaster);
+    rightIntWall.rotation.y = -Math.PI * 0.5; rightIntWall.position.set(W * 0.5 - 0.14, gH * 0.5, -D * 0.5);
+    room.add(rightIntWall);
+    // Rear half of left wall is warm plaster + antique bookcase so diagonal exterior views see rich golden books instead of empty alley!
+    const leftRearWall = new THREE.Mesh(new THREE.PlaneGeometry(3.6, gH), matInteriorPlaster);
+    leftRearWall.rotation.y = Math.PI * 0.5; leftRearWall.position.set(-W * 0.5 + 0.16, gH * 0.5, -D + 1.85);
+    room.add(leftRearWall);
+
+    // Floor-to-ceiling antique Parisian bookcases (Nano Banana 1024px bookshelf + real 3D oak framing & ladder!)
+    function addGrandBookcase(x, z, rotY, bw, bh) {
+      const bc = new THREE.Group();
+      bc.position.set(x, 0, z); bc.rotation.y = rotY;
+      // Textured book-filled interior bay
+      const backBooks = new THREE.Mesh(new THREE.PlaneGeometry(bw - 0.18, bh - 0.24), matBookshelf);
+      backBooks.position.set(0, bh * 0.5, 0.02); bc.add(backBooks);
+      // Real 3D projecting oak cabinet surround, vertical pilasters & crown cornice (adds genuine parallax!)
+      const crown = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.12, 0.18, 0.38), matOakDark);
+      crown.position.set(0, bh - 0.06, 0.14); bc.add(crown);
+      const baseCab = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.04, 0.16, 0.36), matOakDark);
+      baseCab.position.set(0, 0.08, 0.14); bc.add(baseCab);
+      const baysC = Math.max(2, Math.round(bw / 1.55));
+      for (let i = 0; i <= baysC; i++) {
+        const px = lerp(-bw * 0.5 + 0.06, bw * 0.5 - 0.06, i / baysC);
+        const pil = new THREE.Mesh(new THREE.BoxGeometry(0.11, bh - 0.12, 0.26), matOakDark);
+        pil.position.set(px, bh * 0.5, 0.11); bc.add(pil);
+      }
+      // Brass library ladder rail
+      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, bw - 0.1, 8), matBrass);
+      rail.rotation.z = Math.PI * 0.5; rail.position.set(0, bh * 0.74, 0.27); bc.add(rail);
+      room.add(bc);
+    }
+
+    addGrandBookcase(0.0, -D + 0.34, 0, 7.6, 3.68);
+    addGrandBookcase(W * 0.5 - 0.34, -4.65, -Math.PI * 0.5, 4.4, 3.68);
+    addGrandBookcase(-W * 0.5 + 0.34, -D + 1.85, Math.PI * 0.5, 3.2, 3.68);
+
+    // Classic rolling wooden library ladder leaning against the grand back bookcase (like ref_cafe_closeup!)
+    {
+      const ladder = new THREE.Group();
+      const lH = 3.05;
+      for (const lx of [-0.20, 0.20]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.045, lH, 0.075), matOakDark);
+        rail.position.set(lx, lH * 0.5, 0); ladder.add(rail);
+        const hook = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.011, 6, 10, Math.PI * 1.2), matBrass);
+        hook.rotation.y = Math.PI * 0.5;
+        hook.position.set(lx, lH - 0.14, -0.04); ladder.add(hook);
+      }
+      for (let ry = 0.28; ry < lH - 0.2; ry += 0.32) {
+        const rung = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.028, 0.06), matOakDark);
+        rung.position.set(0, ry, 0); ladder.add(rung);
+      }
+      ladder.position.set(1.15, 0.02, -D + 0.85);
+      ladder.rotation.x = -0.18;
+      room.add(ladder);
+    }
+
+    // Interior fluted dark cast-iron Parisian structural column (like ref_cafe_closeup!)
+    {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.135, gH - 0.12, 14), matCastIron);
+      col.position.set(0.65, gH * 0.5, -2.05); room.add(col);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.18, 0.36), matCastIron);
+      cap.position.set(0.65, gH - 0.18, -2.05); room.add(cap);
+    }
+
+    // Framed Barbizon classical oil painting & antique Pont Neuf sepia etching in dark burnished bronze frames!
+    const frames = [
+      { x: W * 0.5 - 0.18, y: 2.38, z: -1.45, rotY: -Math.PI * 0.5, w: 1.05, h: 0.78, tex: texPainting1 },
+      { x: W * 0.5 - 0.18, y: 1.48, z: -1.45, rotY: -Math.PI * 0.5, w: 0.92, h: 0.68, tex: texPainting2 }
+    ];
+    for (const fp of frames) {
+      const fr = new THREE.Group();
+      fr.add(new THREE.Mesh(new THREE.BoxGeometry(fp.w + 0.12, fp.h + 0.12, 0.055), matPictureFrame));
+      const art = new THREE.Mesh(new THREE.PlaneGeometry(fp.w, fp.h), new THREE.MeshStandardMaterial({ map: fp.tex, roughness: 0.62 }));
+      art.position.z = 0.032; fr.add(art);
+      fr.position.set(fp.x, fp.y, fp.z); fr.rotation.y = fp.rotY;
+      room.add(fr);
+    }
+
+    // Interior oak espresso & bookshop bar counter with waxed Parisian wainscoting & honed dark-veined marble slab
+    const counter = new THREE.Group();
+    const cBase = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.02, 0.74), matOakCabinet); cBase.position.y = 0.51; counter.add(cBase);
+    const cTrimTop = new THREE.Mesh(new THREE.BoxGeometry(2.86, 0.055, 0.80), matOakCabinet); cTrimTop.position.y = 0.99; counter.add(cTrimTop);
+    const cPlinth = new THREE.Mesh(new THREE.BoxGeometry(2.84, 0.09, 0.78), matCastIron); cPlinth.position.y = 0.045; counter.add(cPlinth);
+    for (let pi = -1; pi <= 1; pi++) {
+      const panelM = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.64, 0.036), matShopfrontGreen);
+      panelM.position.set(pi * 0.88, 0.52, 0.37); counter.add(panelM);
+      const panelB = panelM.clone(); panelB.position.z = -0.37; counter.add(panelB);
+    }
+    for (const sx of [-1.40, 1.40]) {
+      const sideP = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.64, 0.56), matShopfrontGreen);
+      sideP.position.set(sx, 0.52, 0); counter.add(sideP);
+    }
+    const brassFootRail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 2.75, 8), matBrass);
+    brassFootRail.rotation.z = Math.PI * 0.5; brassFootRail.position.set(0, 0.14, 0.44); counter.add(brassFootRail);
+    const cTop = new THREE.Mesh(new THREE.BoxGeometry(2.92, 0.055, 0.86), matCounterMarble); cTop.position.y = 1.045; counter.add(cTop);
+    // Vintage Parisian dark cast-iron & tarnished-brass dual-group espresso machine (authentic silhouette — zero glowing cube!)
+    const espGrp = new THREE.Group();
+    const espChassis = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.36, 0.42), matCastIron); espChassis.position.y = 0.20; espGrp.add(espChassis);
+    const espTray = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.035, 0.16), matZincRidge); espTray.position.set(0, 0.03, 0.24); espGrp.add(espTray);
+    const espBoiler = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.56, 12), matBrass); espBoiler.rotation.z = Math.PI * 0.5; espBoiler.position.set(0, 0.41, -0.02); espGrp.add(espBoiler);
+    for (const gx of [-0.15, 0.15]) {
+      const gh = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.036, 0.12, 8), matBrass); gh.position.set(gx, 0.27, 0.22); espGrp.add(gh);
+      const handleE = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.14, 6), matOakDark); handleE.rotation.x = Math.PI * 0.45; handleE.position.set(gx, 0.22, 0.30); espGrp.add(handleE);
+    }
+    const cupRail = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.012, 0.34), matBrass); cupRail.position.set(0, 0.52, -0.02); espGrp.add(cupRail);
+    espGrp.position.set(-0.55, 1.07, -0.04);
+    counter.add(espGrp);
+    // Stacked porcelain espresso cups beside espresso machine
+    for (let ci = 0; ci < 3; ci++) {
+      const cCup = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.028, 0.065, 8), new THREE.MeshStandardMaterial({ color: 0xd8d0c2, roughness: 0.28 }));
+      cCup.position.set(0.35 + ci * 0.12, 1.11, 0.05); counter.add(cCup);
+    }
+    counter.position.set(-1.95, 0, -4.75);
+    room.add(counter);
+
+    // Interior wooden café tables, slatted Parisian bentwood chairs, ceramic cups, stacked books & glowing amber table candles
+    const cupMat = new THREE.MeshStandardMaterial({ color: 0xded6c8, roughness: 0.28 });
+    const candleGlowMat = new THREE.MeshStandardMaterial({ color: 0xffe4b0, emissive: new THREE.Color(0xffa43c), emissiveIntensity: 2.2, roughness: 0.25 });
+    const bookMats = [0x4a1d19, 0x1e3326, 0x222c3c, 0x5e4124, 0x3e2d24, 0x4d3228].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.82 }));
+    const parchmentMat = new THREE.MeshStandardMaterial({ color: 0xd4c2a3, roughness: 0.88 });
+
+    // Cozy backlit antiquarian bookshop display table inside front-left window bay (reading lamp at left end so zero Shot 4 corner poke!)
+    {
+      const disp = new THREE.Group();
+      const dTop = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.05, 0.46), matOakCabinet); dTop.position.y = 0.86; disp.add(dTop);
+      for (const lx of [-0.68, 0.68]) {
+        const dLeg = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.86, 0.40), matOakCabinet); dLeg.position.set(lx, 0.43, 0); disp.add(dLeg);
+      }
+      // Varied antique leather-bound volumes + open parchment folio on dark oak easel
+      const bHeights = [0.23, 0.19, 0.26, 0.21, 0.24];
+      for (let bi = 0; bi < 5; bi++) {
+        const bh = bHeights[bi];
+        const bk = new THREE.Mesh(new THREE.BoxGeometry(0.15, bh, 0.042), bookMats[bi % bookMats.length]);
+        bk.position.set(-0.24 + bi * 0.21, 0.885 + bh * 0.5, 0.04); bk.rotation.x = -0.24; bk.rotation.y = (bi % 2 === 0 ? 0.07 : -0.05);
+        disp.add(bk);
+      }
+      // Open cream-parchment art folio resting on left-center of window table
+      const openFolio = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.025, 0.22), parchmentMat);
+      openFolio.position.set(0.30, 0.90, 0.09); openFolio.rotation.x = 0.22; openFolio.rotation.y = -0.14; disp.add(openFolio);
+      // Warm glowing vintage brass reading lamp placed at the left corner of the window display
+      const lBase = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.04, 10), matBrass); lBase.position.set(-0.58, 0.90, -0.06); disp.add(lBase);
+      const lStem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.36, 6), matBrass); lStem.position.set(-0.58, 1.08, -0.06); disp.add(lStem);
+      const lShade = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.13, 12, 1, true), shadeMilkGlassMat); lShade.position.set(-0.58, 1.26, -0.06); disp.add(lShade);
+      disp.position.set(-2.65, 0, -0.58);
+      room.add(disp);
+    }
+
+    function addInteriorTable(tx, tz, idx) {
+      const tGrp = new THREE.Group();
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.04, 16), matOakCabinet); top.position.y = 0.75; tGrp.add(top);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.055, 0.73, 8), matCastIron); leg.position.y = 0.37; tGrp.add(leg);
+      const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.04, 10), matCastIron); foot.position.y = 0.025; tGrp.add(foot);
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.03, 0.07, 8), cupMat); cup.position.set(0.16, 0.81, 0.08); tGrp.add(cup);
+      const bk1 = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.038, 0.15), bookMats[idx % bookMats.length]); bk1.position.set(-0.14, 0.79, 0.10); bk1.rotation.y = 0.32; tGrp.add(bk1);
+      const bk2 = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.032, 0.14), bookMats[(idx + 1) % bookMats.length]); bk2.position.set(-0.14, 0.825, 0.10); bk2.rotation.y = 0.55; tGrp.add(bk2);
+      // Warm little brass-base frosted candle lamp on each table
+      const cBaseT = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.03, 8), matBrass); cBaseT.position.set(0.03, 0.785, -0.14); tGrp.add(cBaseT);
+      const cGlobe = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.026, 0.085, 8), candleGlowMat); cGlobe.position.set(0.03, 0.84, -0.14); tGrp.add(cGlobe);
+
+      for (const sgn of [-1, 1]) {
+        const ch = new THREE.Group();
+        const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.20, 0.032, 12), matOakCabinet); seat.position.y = 0.45; ch.add(seat);
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.045, 0.032), matOakCabinet); topRail.position.set(0, 0.86, -0.17); ch.add(topRail);
+        const midRail = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.026, 0.026), matOakCabinet); midRail.position.set(0, 0.65, -0.17); ch.add(midRail);
+        for (const sx of [-0.15, 0.0, 0.15]) {
+          const sp = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.42, 6), matOakCabinet);
+          sp.position.set(sx, 0.66, -0.17); ch.add(sp);
+        }
+        for (const lx of [-0.14, 0.14]) {
+          for (const lz of [-0.14, 0.14]) {
+            const cl = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.012, 0.45, 5), matOakCabinet);
+            cl.position.set(lx, 0.22, lz); ch.add(cl);
+          }
+        }
+        ch.position.set(sgn * 0.60, 0, 0.05);
+        ch.rotation.y = sgn * -Math.PI * 0.5 + sgn * 0.18;
+        tGrp.add(ch);
+      }
+      tGrp.position.set(tx, 0, tz);
+      room.add(tGrp);
+    }
+
+    addInteriorTable(-2.45, -1.95, 0);
+    addInteriorTable(-0.45, -1.65, 1);
+    addInteriorTable( 2.25, -1.75, 2);
+    addInteriorTable( 1.85, -3.75, 3);
+
+    // Warm vintage brass-and-milk-glass pendant lamps suspended cleanly over the tables
+    const pendants = [
+      { x: -2.45, y: 2.52, z: -1.65 },
+      { x: -0.45, y: 2.48, z: -1.55 },
+      { x:  2.25, y: 2.52, z: -1.70 },
+      { x:  0.80, y: 2.66, z: -4.25 },
+      { x: -1.95, y: 2.64, z: -4.45 }
+    ];
+    for (const pp of pendants) {
+      const pGrp = new THREE.Group();
+      const cordLen = gH - 0.06 - pp.y;
+      const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, cordLen, 5), matCastIron);
+      cord.position.y = cordLen * 0.5 + 0.12; pGrp.add(cord);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.07, 0.09, 10), matBrass);
+      cap.position.y = 0.14; pGrp.add(cap);
+      const shade = new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.17, 16, 1, true), shadeMilkGlassMat);
+      shade.position.y = 0.05; pGrp.add(shade);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), bulbEmissiveMat);
+      bulb.position.y = -0.01; pGrp.add(bulb);
+      pGrp.position.set(pp.x, pp.y, pp.z);
+      room.add(pGrp);
+    }
+
+    // Sealed right party wall backing so zero interior light leaks into neighboring building seam!
+    const rightPartySeal = new THREE.Mesh(new THREE.BoxGeometry(0.28, gH, D + 0.12), matLimestoneWarm);
+    rightPartySeal.position.set(W * 0.5 + 0.02, gH * 0.5, -D * 0.5);
+    rightPartySeal.castShadow = true; rightPartySeal.receiveShadow = true;
+    room.add(rightPartySeal);
+
+    // Tightly contained warm 2650K interior PointLight (falls off cleanly inside room — ZERO light bleed onto 2nd-floor sills or outside sidewalk!)
+    const cafeIntLight = new THREE.PointLight(0xffa23e, 46.0, 8.8, 1.85);
+    cafeIntLight.position.set(0.0, 2.35, -3.55);
+    room.add(cafeIntLight);
+    heroCafeLights.push({ light: cafeIntLight, baseIntensity: 46.0, phase: 1.2 });
+
+    cafe.add(room);
+
+    // B. SLENDER WEATHERED MATTE BOTTLE-GREEN SHOPFRONT JOINERY (LIKE REF_CAFE_CLOSEUP!)
+    const shop = new THREE.Group();
+    const pierSpecs = [
+      { x: -W * 0.5 + 0.21, w: 0.38, d: 0.32 },
+      { x: -1.35,           w: 0.28, d: 0.22 },
+      { x:  1.35,           w: 0.28, d: 0.22 },
+      { x:  W * 0.5 - 0.21, w: 0.38, d: 0.32 }
+    ];
+    for (const ps of pierSpecs) {
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(ps.w, gH, ps.d), matShopfrontGreen);
+      pier.position.set(ps.x, gH * 0.5, -0.06); pier.castShadow = true; pier.receiveShadow = true;
+      shop.add(pier);
+    }
+
+    const baySpans = [
+      { x0: -W * 0.5 + 0.38, x1: -1.49, isDoor: false },
+      { x0: -1.21, x1: 1.21, isDoor: true },
+      { x0: 1.49, x1: W * 0.5 - 0.38, isDoor: false }
+    ];
+    for (const bay of baySpans) {
+      const bw = bay.x1 - bay.x0;
+      const bx = (bay.x0 + bay.x1) * 0.5;
+      if (!bay.isDoor) {
+        const kick = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.72, 0.22), matShopfrontPanelGreen);
+        kick.position.set(bx, 0.36, -0.05); kick.castShadow = true; kick.receiveShadow = true; shop.add(kick);
+        const sill = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.08, 0.08, 0.30), matShopfrontTrimGreen);
+        sill.position.set(bx, 0.73, 0.01); shop.add(sill);
+
+        const glassH = 2.54;
+        const glass = new THREE.Mesh(new THREE.PlaneGeometry(bw - 0.04, glassH), matCafeGlass);
+        glass.position.set(bx, 0.76 + glassH * 0.5, -0.04);
+        glass.userData.noBatch = true;
+        shop.add(glass);
+
+        // Slender classic matte bottle-green mullions
+        const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.046, glassH, 0.06), matShopfrontTrimGreen);
+        vBar.position.set(bx, 0.76 + glassH * 0.5, -0.03); shop.add(vBar);
+        const hBar = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.046, 0.06), matShopfrontTrimGreen);
+        hBar.position.set(bx, 1.98, -0.03); shop.add(hBar);
+      } else {
+        const doorH = 2.66;
+        for (const sgn of [-1, 1]) {
+          const dFrame = new THREE.Mesh(new THREE.BoxGeometry(0.068, doorH, 0.08), matShopfrontTrimGreen);
+          dFrame.position.set(bx + sgn * (bw * 0.48), doorH * 0.5, -0.14); shop.add(dFrame);
+          const kickD = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.46, 0.70, 0.08), matShopfrontPanelGreen);
+          kickD.position.set(bx + sgn * (bw * 0.24), 0.35, -0.14); shop.add(kickD);
+          const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.38, 6), matBrass);
+          handle.position.set(bx + sgn * 0.08, 1.18, -0.07); shop.add(handle);
+        }
+        const doorGlass = new THREE.Mesh(new THREE.PlaneGeometry(bw - 0.14, doorH - 0.72), matCafeGlass);
+        doorGlass.position.set(bx, 0.72 + (doorH - 0.72) * 0.5, -0.14);
+        doorGlass.userData.noBatch = true; shop.add(doorGlass);
+        const transom = new THREE.Mesh(new THREE.PlaneGeometry(bw - 0.06, 0.56), matCafeGlass);
+        transom.position.set(bx, 2.98, -0.05);
+        transom.userData.noBatch = true; shop.add(transom);
+      }
+    }
+
+    // Wrapping corner side-alley café windows (front half open glass, rear half warm stone/bookcase enclosure!)
+    const sidePierBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, gH, 3.65), matShopfrontGreen);
+    sidePierBack.position.set(-W * 0.5 + 0.16, gH * 0.5, -D + 1.82); shop.add(sidePierBack);
+    const sidePierMid = new THREE.Mesh(new THREE.BoxGeometry(0.30, gH, 0.30), matShopfrontGreen);
+    sidePierMid.position.set(-W * 0.5 + 0.15, gH * 0.5, -3.65); shop.add(sidePierMid);
+    const sideKick = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 3.35), matShopfrontPanelGreen);
+    sideKick.position.set(-W * 0.5 + 0.12, 0.36, -1.90); shop.add(sideKick);
+    const sideGlass = new THREE.Mesh(new THREE.PlaneGeometry(3.25, 2.54), matCafeGlass);
+    sideGlass.rotation.y = -Math.PI * 0.5; sideGlass.position.set(-W * 0.5 + 0.06, 2.04, -1.90);
+    sideGlass.userData.noBatch = true; shop.add(sideGlass);
+    const sideHBar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.046, 3.25), matShopfrontTrimGreen);
+    sideHBar.position.set(-W * 0.5 + 0.06, 1.98, -1.90); shop.add(sideHBar);
+    const sideVBar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.54, 0.046), matShopfrontTrimGreen);
+    sideVBar.position.set(-W * 0.5 + 0.06, 2.04, -1.90); shop.add(sideVBar);
+
+    // Molded matte green shopfront fascia + understated antique gilded "CAFÉ LIBRAIRIE"
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(W + 0.18, 0.76, 0.38), matShopfrontGreen);
+    fascia.position.set(0, gH - 0.38, 0.06); fascia.castShadow = true; shop.add(fascia);
+    const fasciaCornice = new THREE.Mesh(new THREE.BoxGeometry(W + 0.34, 0.14, 0.54), matShopfrontTrimGreen);
+    fasciaCornice.position.set(0, gH + 0.04, 0.12); fasciaCornice.castShadow = true; shop.add(fasciaCornice);
+
+    const signMain = new THREE.Mesh(
+      new THREE.PlaneGeometry(W - 0.36, 0.62),
+      new THREE.MeshStandardMaterial({ map: texCafeSignMain, roughness: 0.68, metalness: 0.08 })
+    );
+    signMain.position.set(0, gH - 0.38, 0.26); shop.add(signMain);
+
+    const fasciaSide = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.76, D + 0.16), matShopfrontGreen);
+    fasciaSide.position.set(-W * 0.5 - 0.06, gH - 0.38, -D * 0.5); shop.add(fasciaSide);
+    const signSide = new THREE.Mesh(
+      new THREE.PlaneGeometry(D - 0.5, 0.60),
+      new THREE.MeshStandardMaterial({ map: texCafeSignSide, roughness: 0.68, metalness: 0.08 })
+    );
+    signSide.rotation.y = -Math.PI * 0.5; signSide.position.set(-W * 0.5 - 0.26, gH - 0.38, -D * 0.5); shop.add(signSide);
+
+    // Authentic Parisian blue-and-white enameled street corner plaque ("RUE DE L'AUBE · 5e ARR.")
+    const plaqueMatParis = new THREE.MeshStandardMaterial({ map: texStreetPlaque, roughness: 0.32, metalness: 0.15 });
+    const plaqueMesh = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.38, 0.025), plaqueMatParis);
+    plaqueMesh.position.set(-W * 0.5 + 0.44, gH + 0.52, 0.03);
+    shop.add(plaqueMesh);
+
+    // C. WEATHERED DARK BURGUNDY CANVAS AWNING (GRACEFUL HIGHER CLEARANCE SO GOLDEN WINDOWS SHINE!)
+    const awningW = W - 0.72, awningDepth = 1.48, awningTopY = 3.36, awningDropY = 0.36;
+    const awningSlopeLen = Math.hypot(awningDepth, awningDropY);
+    const awningAngle = Math.atan2(awningDropY, awningDepth);
+    const awningSlope = new THREE.Mesh(new THREE.PlaneGeometry(awningW, awningSlopeLen, 14, 4), matAwning);
+    const aPos = awningSlope.geometry.attributes.position;
+    for (let i = 0; i < aPos.count; i++) {
+      const ay = aPos.getY(i);
+      aPos.setZ(i, Math.sin(((ay / awningSlopeLen) + 0.5) * Math.PI) * -0.032);
+    }
+    awningSlope.geometry.computeVertexNormals();
+    awningSlope.rotation.x = -Math.PI * 0.5 + awningAngle;
+    awningSlope.position.set(0, awningTopY - awningDropY * 0.5, awningDepth * 0.5 + 0.12);
+    awningSlope.castShadow = true; awningSlope.receiveShadow = true; shop.add(awningSlope);
+
+    const valance = new THREE.Mesh(new THREE.PlaneGeometry(awningW, 0.18), matAwning);
+    valance.position.set(0, awningTopY - awningDropY - 0.085, awningDepth + 0.12);
+    valance.castShadow = true; shop.add(valance);
+
+    // Front iron awning roller bar + tarnished brass end-caps + subtle gilded valance edge trim
+    const frontRoller = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, awningW + 0.08, 8), matCastIron);
+    frontRoller.rotation.z = Math.PI * 0.5;
+    frontRoller.position.set(0, awningTopY - awningDropY + 0.005, awningDepth + 0.125);
+    shop.add(frontRoller);
+    for (const sgn of [-1, 1]) {
+      const capB = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 6), matBrass);
+      capB.position.set(sgn * (awningW * 0.5 + 0.05), awningTopY - awningDropY + 0.005, awningDepth + 0.125);
+      shop.add(capB);
+    }
+    const valanceTrim = new THREE.Mesh(new THREE.BoxGeometry(awningW + 0.01, 0.014, 0.010), matBrass);
+    valanceTrim.position.set(0, awningTopY - awningDropY - 0.172, awningDepth + 0.124);
+    shop.add(valanceTrim);
+
+    for (const ax of [-awningW * 0.47, 0, awningW * 0.47]) {
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, awningDepth + 0.06, 6), matCastIron);
+      arm.rotation.x = Math.PI * 0.5 - 0.10;
+      arm.position.set(ax, awningTopY - awningDropY - 0.04, awningDepth * 0.5 + 0.08);
+      shop.add(arm);
+    }
+    for (let i = 0; i < 9; i++) {
+      awningDripPoints.push(new THREE.Vector3(lerp(-awningW * 0.46, awningW * 0.46, i / 8), awningTopY - awningDropY - 0.18, awningDepth + 0.12));
+    }
+
+    // D. CLASSIC SCROLLED WROUGHT-IRON HANGING SIGN
+    const signBracket = new THREE.Group();
+    signBracket.position.set(W * 0.5 - 0.18, 3.88, 0.22);
+    const hRod = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.020, 1.32, 8), matCastIron);
+    hRod.rotation.x = Math.PI * 0.5; hRod.position.set(0, 0, 0.66); signBracket.add(hRod);
+    const diagBrace = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.16, 8), matCastIron);
+    diagBrace.rotation.x = Math.PI * 0.26; diagBrace.position.set(0, -0.36, 0.40); signBracket.add(diagBrace);
+    const scrollRing = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.014, 6, 14), matCastIron);
+    scrollRing.rotation.y = Math.PI * 0.5; scrollRing.position.set(0, -0.16, 0.32); signBracket.add(scrollRing);
+
+    hangingSignPivot = new THREE.Group();
+    hangingSignPivot.userData.noBatch = true;
+    hangingSignPivot.position.set(0, -0.02, 0.80);
+    for (const lz of [-0.26, 0.26]) {
+      const link = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.009, 6, 8), matCastIron);
+      link.position.set(0, -0.05, lz); hangingSignPivot.add(link);
+    }
+    const plaqueFrame = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.52, 0.80), matCastIron);
+    plaqueFrame.position.set(0, -0.35, 0); plaqueFrame.castShadow = true; hangingSignPivot.add(plaqueFrame);
+    const plaqueMat = new THREE.MeshStandardMaterial({ map: texHangingSign, roughness: 0.64, metalness: 0.10 });
+    for (const sgn of [-1, 1]) {
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.44), plaqueMat);
+      face.rotation.y = sgn > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+      face.position.set(sgn * 0.031, -0.35, 0); hangingSignPivot.add(face);
+    }
+    signBracket.add(hangingSignPivot);
+    shop.add(signBracket);
+
+    // E. WET CARRARA MARBLE PARISIAN BISTRO TABLES & FOLDING IRON CHAIRS
+    function buildBistroSet(bx, bz, seedVal) {
+      const grp = new THREE.Group();
+      const rngB = mulberry32(seedVal);
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.028, 18), matMarbleWet);
+      top.position.y = 0.74; top.castShadow = true; top.receiveShadow = true; grp.add(top);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.014, 6, 20), matBrass);
+      rim.rotation.x = Math.PI * 0.5; rim.position.y = 0.74; grp.add(rim);
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.038, 0.72, 8), matCastIron);
+      stem.position.y = 0.37; grp.add(stem);
+      for (let k = 0; k < 3; k++) {
+        const a = (k / 3) * Math.PI * 2;
+        const foot = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.05, 0.26), matCastIron);
+        foot.position.set(Math.sin(a) * 0.12, 0.025, Math.cos(a) * 0.12); foot.rotation.y = a; grp.add(foot);
+      }
+      for (const sgn of [-1, 1]) {
+        const ch = new THREE.Group();
+        const seat = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.020, 0.32), matCastIron); seat.position.y = 0.44; ch.add(seat);
+        const backF = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.42, 0.020), matCastIron); backF.position.set(0, 0.66, -0.15); ch.add(backF);
+        for (const lx of [-0.15, 0.15]) {
+          for (const lz of [-0.14, 0.14]) {
+            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.010, 0.010, 0.46, 5), matCastIron);
+            leg.position.set(lx, 0.22, lz); ch.add(leg);
+          }
+        }
+        ch.position.set(sgn * 0.46, 0.0, (rngB() - 0.5) * 0.08);
+        ch.rotation.y = sgn * -Math.PI * 0.5 + (rngB() - 0.5) * 0.18;
+        ch.rotation.x = 0.20;
+        grp.add(ch);
+      }
+      // Subtle grounded storytelling props on 2 outdoor tables (porcelain demitasse cup/saucer + folded wet menu)
+      if (seedVal !== 701) {
+        const saucer = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.048, 0.010, 10), new THREE.MeshStandardMaterial({ color: 0xcbc2b4, roughness: 0.22 }));
+        saucer.position.set(-0.08, 0.760, 0.06); grp.add(saucer);
+        const cupO = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.024, 0.052, 8), new THREE.MeshStandardMaterial({ color: 0xd8d0c2, roughness: 0.22 }));
+        cupO.position.set(-0.08, 0.790, 0.06); grp.add(cupO);
+        const menuCard = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.008, 0.20), new THREE.MeshStandardMaterial({ color: 0x4b1f22, roughness: 0.36 }));
+        menuCard.position.set(0.11, 0.758, -0.05); menuCard.rotation.y = 0.28 + (seedVal % 3) * 0.15; grp.add(menuCard);
+      }
+      grp.position.set(bx, 0, bz); shop.add(grp);
+    }
+    buildBistroSet(-2.65, 1.05, 701);
+    buildBistroSet(-1.45, 1.12, 702);
+    buildBistroSet( 2.45, 1.08, 703);
+
+    cafe.add(shop);
+
+    // F. UPPER STORIES & WET SLATE MANSARD ROOF ABOVE CAFÉ
+    const upperH = 6.50;
+    const upperBody = new THREE.Mesh(new THREE.BoxGeometry(W, upperH, D), matLimestoneWarm);
+    upperBody.position.set(0, gH + upperH * 0.5, -D * 0.5); upperBody.castShadow = true; upperBody.receiveShadow = true;
+    cafe.add(upperBody);
+
+    for (const cy of [gH + 0.06, gH + 3.40, gH + upperH]) {
+      const isTop = cy > gH + 5;
+      const band = new THREE.Mesh(new THREE.BoxGeometry(W + (isTop ? 0.36 : 0.18), isTop ? 0.28 : 0.16, D + (isTop ? 0.36 : 0.18)), matLimestoneTrim);
+      band.position.set(0, cy, -D * 0.5); band.castShadow = true; cafe.add(band);
+    }
+
+    const upBays = [-2.75, 0, 2.75];
+    for (let i = 0; i < upBays.length; i++) {
+      const w2 = createParisianWindow(1.18, 2.08, { warm: i === 1, shutters: true, shutterMat: matShutterGrey, balcony: true });
+      w2.position.set(upBays[i], gH + 1.72, 0); cafe.add(w2);
+      const w3 = createParisianWindow(1.06, 1.60, { warm: false, shutters: true, shutterMat: matShutterGrey, balcony: false });
+      w3.position.set(upBays[i], gH + 4.94, 0); cafe.add(w3);
+    }
+    for (const sz of [-2.1, -5.2]) {
+      const sw2 = createParisianWindow(1.10, 2.00, { warm: false, shutters: true, shutterMat: matShutterGrey, balcony: true });
+      sw2.rotation.y = -Math.PI * 0.5; sw2.position.set(-W * 0.5, gH + 1.72, sz); cafe.add(sw2);
+      const sw3 = createParisianWindow(1.00, 1.56, { warm: false, shutters: true, shutterMat: matShutterGrey, balcony: false });
+      sw3.rotation.y = -Math.PI * 0.5; sw3.position.set(-W * 0.5, gH + 4.94, sz); cafe.add(sw3);
+    }
+
+    const roofH = 2.85;
+    const roofGeo = new THREE.CylinderGeometry(3.4, 5.55, roofH, 4);
+    roofGeo.rotateY(Math.PI * 0.25);
+    const roof = new THREE.Mesh(roofGeo, matWetSlate);
+    roof.scale.set(W / 7.5, 1.0, D / 7.5);
+    roof.position.set(0, gH + upperH + roofH * 0.5, -D * 0.5); roof.castShadow = true;
+    cafe.add(roof);
+
+    for (const dx of [-2.2, 2.2]) {
+      const dorm = new THREE.Group();
+      dorm.add(new THREE.Mesh(new THREE.BoxGeometry(1.05, 1.36, 1.15), matLimestoneTrim));
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.84, 0.52, 4), matZincRidge);
+      cap.rotation.y = Math.PI * 0.25; cap.position.y = 0.90; dorm.add(cap);
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(0.70, 0.94), matDarkWindowGlass);
+      pane.position.z = 0.585; dorm.add(pane);
+      const dV = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.94, 0.03), matWindowMullionCream);
+      dV.position.set(0, 0, 0.595); dorm.add(dV);
+      const dH = new THREE.Mesh(new THREE.BoxGeometry(0.70, 0.026, 0.03), matWindowMullionCream);
+      dH.position.set(0, 0, 0.595); dorm.add(dH);
+      dorm.position.set(dx, gH + upperH + 1.02, -0.55); cafe.add(dorm);
+    }
+    const chim = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.1, 0.78), matLimestoneCool);
+    chim.position.set(1.8, gH + upperH + roofH + 0.4, -2.6); cafe.add(chim);
+
+    const gutter = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, W + 0.30, 8, 1, false, 0, Math.PI), matCopper);
+    gutter.rotation.z = Math.PI * 0.5; gutter.rotation.x = Math.PI * 0.5; gutter.position.set(0, gH + upperH + 0.05, 0.34);
+    cafe.add(gutter);
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.050, 0.050, gH + upperH - 0.3, 8), matCopper);
+    pipe.position.set(-W * 0.5 + 0.14, (gH + upperH) * 0.5, 0.14); cafe.add(pipe);
+
+    // Shadow-casting golden café spill light painting rich warm amber pools across wet terrace flags & cobblestones (like ref_street_hero!)
+    const spillLight = new THREE.SpotLight(0xffa548, 34.0, 23.0, Math.PI * 0.56, 0.92, 1.40);
+    spillLight.position.set(-0.4, 2.85, 0.72);
+    spillLight.target.position.set(-0.4, 0.0, 4.1);
+    spillLight.castShadow = true;
+    spillLight.shadow.mapSize.set(1024, 1024);
+    spillLight.shadow.bias = -0.0005;
+    spillLight.shadow.normalBias = 0.03;
+    cafe.add(spillLight);
+    cafe.add(spillLight.target);
+    heroCafeLights.push({ light: spillLight, baseIntensity: 34.0, phase: 0.7 });
+
+    return cafe;
+  }
+
+  // --------------------------------------------------------------------------
+  // 13. PLACE ALL BUILDINGS AROUND CURVED STREET, SIDE ALLEY & HORIZON CLOSERS
+  // --------------------------------------------------------------------------
+  const buildingsGroup = new THREE.Group();
+  scene.add(buildingsGroup);
+
+  function placeOnStreet(mesh, z, sideSign, extraLat = 0, yOffset = CURB_HEIGHT) {
+    const f = streetFrame(z);
+    const lat = sideSign * (SIDEWALK_OUTER + extraLat);
+    mesh.position.set(f.cx + f.rightX * lat, yOffset, z + f.rightZ * lat);
+    mesh.rotation.y = Math.atan2(-sideSign * f.rightX, -sideSign * f.rightZ);
+    buildingsGroup.add(mesh);
+  }
+
+  const heroCafe = buildHeroCornerCafe();
+  placeOnStreet(heroCafe, -6.0, +1, -0.04, CURB_HEIGHT);
+  heroCafe.updateMatrixWorld(true);
+
+  const worldDripPoints = awningDripPoints.map(p => p.clone().applyMatrix4(heroCafe.matrixWorld));
+  wetShaderUniforms.uDripLineA.value.set(worldDripPoints[0].x, worldDripPoints[0].z);
+  wetShaderUniforms.uDripLineB.value.set(worldDripPoints[worldDripPoints.length - 1].x, worldDripPoints[worldDripPoints.length - 1].z);
+
+  // Authentic Parisian mix: varied 3 & 4 stories, weathered limestone & occasional brick (organic skyline!)
+  const leftSpecs = [
+    { z:  30.0, w: 7.4, st: 3, mat: matLimestoneCool, sh: matShutterGrey },
+    { z:  22.6, w: 7.4, st: 4, mat: matLimestoneWarm, sh: matShutterDark },
+    { z:  15.4, w: 7.1, st: 3, mat: matBrick,         sh: matShutterGrey },
+    { z:   8.4, w: 7.0, st: 3, mat: matLimestoneWarm, sh: matShutterGrey },
+    { z:   1.5, w: 6.9, st: 4, mat: matLimestoneCool, sh: matShutterDark },
+    { z:  -5.3, w: 6.8, st: 3, mat: matLimestoneWarm, sh: matShutterGrey },
+    { z: -12.1, w: 7.0, st: 4, mat: matBrick,         sh: matShutterDark },
+    { z: -19.2, w: 7.2, st: 3, mat: matLimestoneCool, sh: matShutterGrey },
+    { z: -26.5, w: 7.5, st: 4, mat: matLimestoneWarm, sh: matShutterGrey },
+    { z: -34.0, w: 7.6, st: 3, mat: matBrick,         sh: matShutterDark },
+    { z: -41.8, w: 7.8, st: 3, mat: matLimestoneCool, sh: matShutterGrey },
+    { z: -49.5, w: 8.0, st: 4, mat: matLimestoneWarm, sh: matShutterGrey }
+  ];
+  leftSpecs.forEach((sp, i) => {
+    placeOnStreet(buildTownhouse({
+      width: sp.w, depth: 7.2, stories: sp.st, wallMat: sp.mat, shutterMat: sp.sh,
+      seed: 200 + i * 37, hasDownspout: i % 2 === 0, hasBalconies: true
+    }), sp.z, -1, (i % 3 === 0 ? 0.08 : 0.0), CURB_HEIGHT);
+  });
+
+  const rightSpecs = [
+    { z:  30.0, w: 7.4, st: 3, mat: matLimestoneCool, sh: matShutterGrey },
+    { z:  22.5, w: 7.5, st: 4, mat: matLimestoneWarm, sh: matShutterDark },
+    { z:  15.1, w: 7.3, st: 3, mat: matLimestoneWarm, sh: matShutterGrey },
+    { z:   7.9, w: 7.2, st: 3, mat: matBrick,         sh: matShutterDark },
+    { z:   1.15, w: 6.8, st: 4, mat: matLimestoneCool, sh: matShutterGrey }, // Flush against heroCafe — zero light-leak gap!
+    { z: -19.4, w: 7.0, st: 3, mat: matBrick,         sh: matShutterDark },
+    { z: -26.6, w: 7.4, st: 4, mat: matLimestoneWarm, sh: matShutterGrey },
+    { z: -34.2, w: 7.6, st: 3, mat: matLimestoneCool, sh: matShutterGrey },
+    { z: -42.0, w: 7.8, st: 4, mat: matLimestoneWarm, sh: matShutterDark },
+    { z: -50.0, w: 8.2, st: 3, mat: matLimestoneCool, sh: matShutterGrey }
+  ];
+  rightSpecs.forEach((sp, i) => {
+    const house = buildTownhouse({
+      width: sp.w, depth: 7.2, stories: sp.st, wallMat: sp.mat, shutterMat: sp.sh,
+      seed: 500 + i * 43, hasDownspout: i % 2 === 1, hasBalconies: true
+    });
+    // Corner brick building across the side alley from CAFÉ LIBRAIRIE: dress its exposed alley-facing (+X) flank with windows & Parisian wall lantern!
+    if (i === 5) {
+      for (const sz of [-1.9, -4.8]) {
+        const aw1 = createParisianWindow(1.06, 1.85, { warm: false, shutters: false, balcony: false, grille: true });
+        aw1.rotation.y = Math.PI * 0.5; aw1.position.set(sp.w * 0.5, 1.92, sz); house.add(aw1);
+        const aw2 = createParisianWindow(1.04, 1.96, { warm: sz < -3.0, shutters: true, shutterMat: matShutterDark, balcony: true });
+        aw2.rotation.y = Math.PI * 0.5; aw2.position.set(sp.w * 0.5, 5.30, sz); house.add(aw2);
+        const aw3 = createParisianWindow(0.96, 1.54, { warm: false, shutters: true, shutterMat: matShutterDark, balcony: false });
+        aw3.rotation.y = Math.PI * 0.5; aw3.position.set(sp.w * 0.5, 8.45, sz); house.add(aw3);
+      }
+      // Classic Parisian wrought-iron wall-mounted street lantern ("lanterne murale") illuminating the side alley entrance!
+      const wl = new THREE.Group();
+      const armW = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.036, 0.036), matCastIron); armW.position.set(0.28, 0, 0); wl.add(armW);
+      const braceW = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.026, 0.026), matCastIron); braceW.position.set(0.20, -0.18, 0); braceW.rotation.z = 0.65; wl.add(braceW);
+      const scrollW = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.012, 6, 12), matCastIron); scrollW.position.set(0.18, -0.08, 0); wl.add(scrollW);
+      const capW = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.22, 6), matCastIron); capW.position.set(0.48, 0.14, 0); wl.add(capW);
+      const finW = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.16, 6), matCastIron); finW.position.set(0.48, 0.30, 0); wl.add(finW);
+      const glassW = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.10, 0.36, 6), new THREE.MeshStandardMaterial({ color: 0xffd89b, emissive: new THREE.Color(0xffa444), emissiveIntensity: 1.55, roughness: 0.15 }));
+      glassW.position.set(0.48, -0.12, 0); wl.add(glassW);
+      for (let ri = 0; ri < 6; ri++) {
+        const ra = (ri / 6) * Math.PI * 2;
+        const ribW = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.38, 5), matCastIron);
+        ribW.position.set(0.48 + Math.cos(ra) * 0.14, -0.12, Math.sin(ra) * 0.14); wl.add(ribW);
+      }
+      wl.position.set(sp.w * 0.5, 3.85, -0.55);
+      house.add(wl);
+      house.userData.wallLanternAnchor = new THREE.Vector3(sp.w * 0.5 + 0.48, 3.73, -0.55);
+    }
+    placeOnStreet(house, sp.z, +1, (i === 4 ? -0.02 : 0.0), CURB_HEIGHT);
+    if (house.userData.wallLanternAnchor) {
+      house.updateMatrixWorld(true);
+      window.__WALL_LANTERN_POSITIONS__ = window.__WALL_LANTERN_POSITIONS__ || [];
+      window.__WALL_LANTERN_POSITIONS__.push(house.userData.wallLanternAnchor.clone().applyMatrix4(house.matrixWorld));
+    }
+  });
+
+  // Side alley & far/rear closing facades (100% 360° watertight world with ZERO clipping into heroCafe!)
+  {
+    const fA = streetFrame(-13.4);
+    const basePt = streetPoint(-13.4, SIDEWALK_OUTER, CURB_HEIGHT);
+    const sideB1 = buildTownhouse({ width: 7.8, depth: 6.2, stories: 3, wallMat: matLimestoneWarm, shutterMat: matShutterGrey, seed: 801 });
+    // Second warm Parisian wall lantern deeper down the side alley (zero extra dynamic light cost!)
+    {
+      const wl2 = new THREE.Group();
+      const arm2 = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.036, 0.52), matCastIron); arm2.position.set(0, 0, 0.26); wl2.add(arm2);
+      const cap2 = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.20, 6), matCastIron); cap2.position.set(0, 0.13, 0.46); wl2.add(cap2);
+      const glass2 = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.09, 0.34, 6), new THREE.MeshStandardMaterial({ color: 0xffd89b, emissive: new THREE.Color(0xff9e3c), emissiveIntensity: 1.45, roughness: 0.15 }));
+      glass2.position.set(0, -0.10, 0.46); wl2.add(glass2);
+      wl2.position.set(0.4, 3.82, 0.02);
+      sideB1.add(wl2);
+    }
+    sideB1.position.set(basePt.x + fA.rightX * 12.1 - fA.fwdX * 3.1, CURB_HEIGHT, basePt.z + fA.rightZ * 12.1 - fA.fwdZ * 3.1);
+    sideB1.rotation.y = Math.atan2(fA.fwdX, fA.fwdZ); buildingsGroup.add(sideB1);
+    sideB1.updateMatrixWorld(true);
+    window.__WALL_LANTERN_POSITIONS__ = window.__WALL_LANTERN_POSITIONS__ || [];
+    window.__WALL_LANTERN_POSITIONS__.push(new THREE.Vector3(0.4, 3.72, 0.48).applyMatrix4(sideB1.matrixWorld));
+
+    const sideB2 = buildTownhouse({ width: 7.8, depth: 6.2, stories: 4, wallMat: matLimestoneCool, shutterMat: matShutterDark, seed: 802 });
+    sideB2.position.set(basePt.x + fA.rightX * 12.1 + fA.fwdX * 3.2, CURB_HEIGHT, basePt.z + fA.rightZ * 12.1 + fA.fwdZ * 3.2);
+    sideB2.rotation.y = Math.atan2(-fA.fwdX, -fA.fwdZ); buildingsGroup.add(sideB2);
+
+    const alleyEnd = buildTownhouse({ width: 9.2, depth: 6.0, stories: 3, wallMat: matLimestoneWarm, shutterMat: matShutterGrey, seed: 803 });
+    alleyEnd.position.set(basePt.x + fA.rightX * 19.0, CURB_HEIGHT, basePt.z + fA.rightZ * 19.0);
+    alleyEnd.rotation.y = Math.atan2(-fA.rightX, -fA.rightZ); buildingsGroup.add(alleyEnd);
+
+    const fFar = streetFrame(-54);
+    const farCloser = buildTownhouse({ width: 13.5, depth: 7.0, stories: 4, wallMat: matLimestoneCool, shutterMat: matShutterGrey, seed: 804 });
+    farCloser.position.set(fFar.cx + fFar.fwdX * 2.5, CURB_HEIGHT, -54 + fFar.fwdZ * 2.5);
+    farCloser.rotation.y = Math.atan2(-fFar.fwdX, -fFar.fwdZ); buildingsGroup.add(farCloser);
+
+    const fBack = streetFrame(34);
+    const backCloser = buildTownhouse({ width: 13.5, depth: 6.5, stories: 3, wallMat: matLimestoneWarm, shutterMat: matShutterDark, seed: 805 });
+    backCloser.position.set(fBack.cx, CURB_HEIGHT, 36.5);
+    backCloser.rotation.y = Math.PI; buildingsGroup.add(backCloser);
+  }
+
+  batchStaticGroupByMaterial(buildingsGroup);
+
+  // --------------------------------------------------------------------------
+  // 14. ORNATE PARISIAN CAST-IRON STREETLAMPS, SUBTLE CONES & HALOS
+  // --------------------------------------------------------------------------
+  const lampLights = [];
+  const lampWorldPositions = [];
+  const lanternFilamentMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(5.2, 3.1, 1.12) });
+  const lanternGlassMat = new THREE.MeshStandardMaterial({
+    color: 0xffd89b, emissive: new THREE.Color(0xffa444), emissiveIntensity: 1.45, roughness: 0.14, transparent: true, opacity: 0.58
+  });
+
+  const volConeUniforms = { uTime: { value: 0 }, uColor: { value: new THREE.Color(0xffb45c) } };
+  const matVolCone = new THREE.ShaderMaterial({
+    uniforms: volConeUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */`
+      varying vec2 vUv; varying vec3 vNormalView; varying vec3 vViewDir; varying vec3 vWorldPos;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vec4 mvPos = viewMatrix * wp;
+        vNormalView = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform float uTime; uniform vec3 uColor;
+      varying vec2 vUv; varying vec3 vNormalView; varying vec3 vViewDir; varying vec3 vWorldPos;
+      float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n2(vec2 p) {
+        vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(h(i), h(i + vec2(1.0, 0.0)), u.x),
+          mix(h(i + vec2(0.0, 1.0)), h(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+      void main() {
+        float fresnel = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 2.1);
+        float vFade = smoothstep(0.0, 0.30, vUv.y) * smoothstep(1.0, 0.08, 1.0 - vUv.y);
+        float topBright = pow(vUv.y, 1.6);
+        float mist = 0.80 + 0.20 * n2(vec2(vWorldPos.x * 1.4 + uTime * 0.14, vWorldPos.y * 1.8 + uTime * 0.50));
+        // Subtle, grounded filmic atmospheric mist cone (never heavy cartoon spotlight!)
+        float alpha = fresnel * vFade * (0.24 + topBright * 0.76) * mist * 0.125;
+        gl_FragColor = vec4(uColor * alpha, alpha);
+      }
+    `
+  });
+
+  function createHaloTexture() {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(128, 128, 1, 128, 128, 128);
+    g.addColorStop(0.00, 'rgba(255, 238, 192, 0.88)');
+    g.addColorStop(0.14, 'rgba(255, 194, 108, 0.30)');
+    g.addColorStop(0.42, 'rgba(255, 162, 72, 0.05)');
+    g.addColorStop(1.00, 'rgba(255, 150, 60, 0.0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 256);
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+  const haloMat = new THREE.SpriteMaterial({
+    map: createHaloTexture(), color: 0xffc87e, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.52
+  });
+
+  if (window.__WALL_LANTERN_POSITIONS__) {
+    for (const pos of window.__WALL_LANTERN_POSITIONS__) {
+      const wlHalo = new THREE.Sprite(haloMat);
+      wlHalo.position.copy(pos);
+      wlHalo.scale.set(0.95, 0.95, 1);
+      scene.add(wlHalo);
+    }
+  }
+
+  const lampsStaticGroup = new THREE.Group();
+  scene.add(lampsStaticGroup);
+
+  function buildStreetLamp(z, sideSign, withRealLight = false, intensity = 14.0) {
+    const lamp = new THREE.Group();
+    const p1 = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.20, 0.42, 8), matCastIron); p1.position.y = 0.21; lamp.add(p1);
+    const p2 = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 0.58, 8), matCastIron); p2.position.y = 0.70; lamp.add(p2);
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.095, 2.75, 10), matCastIron); col.position.y = 2.36; col.castShadow = true; lamp.add(col);
+    const cross = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.54, 6), matCastIron); cross.rotation.z = Math.PI * 0.5; cross.position.y = 3.48; lamp.add(cross);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.052, 0.16, 8), matCastIron); neck.position.y = 3.78; lamp.add(neck);
+
+    const lanternY = 4.10;
+    const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.13, 0.50, 6), lanternGlassMat); glass.position.y = lanternY; lamp.add(glass);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.010, 0.010, 0.54, 5), matCastIron);
+      rib.position.set(Math.cos(a) * 0.18, lanternY, Math.sin(a) * 0.18);
+      rib.rotation.z = -Math.cos(a) * 0.15; rib.rotation.x = Math.sin(a) * 0.15; lamp.add(rib);
+    }
+    const filament = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 8), lanternFilamentMat); filament.position.y = lanternY + 0.02; lamp.add(filament);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.27, 0.25, 6), matCastIron); cap.position.y = lanternY + 0.37; lamp.add(cap);
+    const finial = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.20, 6), matCastIron); finial.position.y = lanternY + 0.58; lamp.add(finial);
+
+    const pt = streetPoint(z, sideSign * (ROAD_HALF + 0.42), CURB_HEIGHT);
+    lamp.position.copy(pt);
+    lampsStaticGroup.add(lamp);
+
+    const worldBulbPos = new THREE.Vector3(pt.x, pt.y + lanternY, pt.z);
+    lampWorldPositions.push(worldBulbPos);
+
+    const halo = new THREE.Sprite(haloMat);
+    halo.position.set(pt.x, pt.y + lanternY + 0.02, pt.z);
+    halo.scale.set(1.25, 1.25, 1);
+    scene.add(halo);
+
+    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 2.30, 4.05, 18, 1, true), matVolCone);
+    cone.position.set(pt.x, pt.y + lanternY - 2.02, pt.z);
+    scene.add(cone);
+
+    if (withRealLight) {
+      const light = new THREE.PointLight(0xffa248, intensity, 16.5, 1.72);
+      light.position.copy(worldBulbPos).add(new THREE.Vector3(0, -0.15, 0));
+      scene.add(light);
+      lampLights.push({ light, baseIntensity: intensity, phase: z * 0.73 + sideSign * 2.1, halo });
+    }
+  }
+
+  buildStreetLamp(16.4, -1, true,  15.5);
+  buildStreetLamp(11.6, +1, true,  13.5);
+  buildStreetLamp( 2.6, -1, true,  18.0);
+  buildStreetLamp(-11.2, -1, true, 17.0);
+  buildStreetLamp(-17.4, +1, false, 0.0); // Past the café & side alley — leaves CAFÉ LIBRAIRIE 100% unobstructed!
+  buildStreetLamp(-26.5, -1, false, 0.0);
+  buildStreetLamp(-35.5, +1, false, 0.0);
+  buildStreetLamp(-45.0, -1, false, 0.0);
+  batchStaticGroupByMaterial(lampsStaticGroup);
+
+  {
+    const fA = streetFrame(-13.4);
+    const pA = streetPoint(-13.4, SIDEWALK_OUTER + 6.8, CURB_HEIGHT);
+    const sideHalo = new THREE.Sprite(haloMat);
+    sideHalo.position.set(pA.x + fA.fwdX * 1.4, 4.0, pA.z + fA.fwdZ * 1.4);
+    sideHalo.scale.set(1.2, 1.2, 1);
+    scene.add(sideHalo);
+  }
+
+  // --------------------------------------------------------------------------
+  // 15. GROUNDED STREET DETAILS: SLENDER BOLLARDS, DRAINAGE STEAM, SUBTLE IVY & LEAVES
+  // --------------------------------------------------------------------------
+  {
+    const bGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.0, 0.0), new THREE.Vector2(0.088, 0.0), new THREE.Vector2(0.088, 0.12),
+      new THREE.Vector2(0.068, 0.16), new THREE.Vector2(0.058, 0.72), new THREE.Vector2(0.075, 0.76),
+      new THREE.Vector2(0.056, 0.80), new THREE.Vector2(0.070, 0.85), new THREE.Vector2(0.0, 0.90)
+    ], 12);
+    const positions = [
+      [13.8, -1], [9.8, -1], [5.8, -1], [-1.2, -1], [-5.4, -1], [-9.4, -1],
+      [12.6, +1], [8.2, +1], [4.0, +1], [-2.0, +1], [-5.6, +1], [-9.9, +1]
+    ];
+    const inst = new THREE.InstancedMesh(bGeo, matCastIron, positions.length);
+    inst.castShadow = true; inst.receiveShadow = true;
+    const dummy = new THREE.Object3D();
+    positions.forEach(([z, sgn], i) => {
+      dummy.position.copy(streetPoint(z, sgn * (ROAD_HALF + 0.30), CURB_HEIGHT));
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    });
+    streetStaticGroup.add(inst);
+  }
+
+  // Recessed gutter drainage grate + soft backlit drifting warm steam (like ref_street_hero!)
+  const steamUniforms = {
+    uTime: { value: 0 },
+    uSteamTint: { value: new THREE.Color(0xc8d8ec) },
+    uWarmBacklight: { value: new THREE.Color(0xf7c58a) }
+  };
+  {
+    const grateZ = 14.2;
+    const fG = streetFrame(grateZ);
+    const gratePos = streetPoint(grateZ, -ROAD_HALF + 0.34, 0.002);
+    const grate = new THREE.Group();
+    const sump = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.028, 0.76), new THREE.MeshBasicMaterial({ color: 0x04060a }));
+    sump.position.y = -0.012; grate.add(sump);
+    const f1 = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.025, 0.05), matCastIron); f1.position.set(0, 0.004, 0.38); grate.add(f1);
+    const f2 = f1.clone(); f2.position.z = -0.38; grate.add(f2);
+    const f3 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.025, 0.82), matCastIron); f3.position.set(0.24, 0.004, 0); grate.add(f3);
+    const f4 = f3.clone(); f4.position.x = -0.24; grate.add(f4);
+    for (let gz = -0.30; gz <= 0.30; gz += 0.060) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.022, 0.020), matCastIron);
+      bar.position.set(0, 0.006, gz); grate.add(bar);
+    }
+    grate.position.copy(gratePos); grate.rotation.y = fG.yaw;
+    batchStaticGroupByMaterial(grate);
+    grate.position.set(0, 0, 0); grate.rotation.set(0, 0, 0);
+    streetStaticGroup.add(grate);
+
+    const steamMat = new THREE.ShaderMaterial({
+      uniforms: steamUniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: /* glsl */`
+        varying vec2 vUv; varying float vLayer; varying vec3 vNormalView; varying vec3 vViewDir; attribute float aLayer;
+        void main() {
+          vUv = uv; vLayer = aLayer;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vNormalView = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */`
+        uniform float uTime; uniform vec3 uSteamTint; uniform vec3 uWarmBacklight;
+        varying vec2 vUv; varying float vLayer; varying vec3 vNormalView; varying vec3 vViewDir;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float noise(vec2 p) {
+          vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+        float fbm(vec2 p) {
+          float v = 0.0; float a = 0.5;
+          for (int i = 0; i < 4; i++) { v += a * noise(p); p = mat2(0.8, 0.6, -0.6, 0.8) * p * 2.05; a *= 0.5; }
+          return v;
+        }
+        void main() {
+          vec2 uv = vUv;
+          float viewFade = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.75);
+          float driftX = sin(uv.y * 3.4 - uTime * 0.65 + vLayer * 2.1) * 0.16 * uv.y + uv.y * 0.30;
+          vec2 p = vec2((uv.x - 0.5 - driftX) * 2.3, uv.y * 2.1 - uTime * 0.30);
+          float n1 = fbm(p + vec2(vLayer * 4.3, 0.0));
+          float n2 = fbm(p * 1.8 - vec2(uTime * 0.10, uTime * 0.40));
+          float wisp = smoothstep(0.36, 0.80, n1 * 0.65 + n2 * 0.45);
+          float horiz = exp(-pow((uv.x - 0.5 - driftX * 0.65) / (0.20 + uv.y * 0.36), 2.0));
+          float vert = smoothstep(0.0, 0.18, uv.y) * smoothstep(1.0, 0.16, uv.y);
+          float alpha = wisp * horiz * vert * viewFade * 0.42;
+          vec3 col = mix(uWarmBacklight * 0.82, uSteamTint * 0.66, smoothstep(0.08, 0.80, uv.y));
+          gl_FragColor = vec4(col, alpha);
+        }
+      `
+    });
+    for (let i = 0; i < 4; i++) {
+      const pGeo = new THREE.PlaneGeometry(1.35, 1.95);
+      pGeo.setAttribute('aLayer', new THREE.BufferAttribute(new Float32Array(pGeo.attributes.position.count).fill(i * 0.41), 1));
+      const mesh = new THREE.Mesh(pGeo, steamMat);
+      mesh.position.set(gratePos.x + (i - 1.5) * 0.05, 0.96, gratePos.z + (i % 2 - 0.5) * 0.08);
+      mesh.rotation.y = fG.yaw + (i * Math.PI) / 4 + 0.25;
+      scene.add(mesh);
+    }
+  }
+
+  // Restrained, organic dark damp ivy tucked neatly at 4 architectural corners/downspouts
+  {
+    const ivyShape = new THREE.Shape();
+    ivyShape.moveTo(0, -0.022);
+    ivyShape.quadraticCurveTo(0.028, -0.018, 0.032, 0.008);
+    ivyShape.quadraticCurveTo(0.018, 0.014, 0.020, 0.030);
+    ivyShape.quadraticCurveTo(0, 0.044, 0, 0.044);
+    ivyShape.quadraticCurveTo(0, 0.044, -0.020, 0.030);
+    ivyShape.quadraticCurveTo(-0.018, 0.014, -0.032, 0.008);
+    ivyShape.quadraticCurveTo(-0.028, -0.018, 0, -0.022);
+
+    const leafGeo = new THREE.ShapeGeometry(ivyShape, 3);
+    const ivyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.58, metalness: 0.0, side: THREE.DoubleSide });
+    const ivyMatrices = [], ivyColors = [];
+    const rng = mulberry32(6151);
+    const dummy = new THREE.Object3D();
+
+    const anchors = [
+      { z: 11.8, side: -1, yMax: 4.8 },
+      { z: -2.0, side: -1, yMax: 5.5 },
+      { z: -10.2, side: +1, yMax: 5.2 }, // clinging along the café corner downspout!
+      { z: 4.6, side: +1, yMax: 4.4 }
+    ];
+    for (const anc of anchors) {
+      const f = streetFrame(anc.z);
+      const base = streetPoint(anc.z, anc.side * (SIDEWALK_OUTER - 0.02), CURB_HEIGHT);
+      const faceNX = -anc.side * f.rightX, faceNZ = -anc.side * f.rightZ;
+      const baseYaw = Math.atan2(faceNX, faceNZ);
+      for (let t = 0; t < 3; t++) {
+        const spread = (t - 1) * 0.28;
+        for (let k = 0; k < 34; k++) {
+          const frac = k / 34;
+          const y = 0.20 + frac * anc.yMax;
+          const sway = Math.sin(frac * 7.2 + t * 2.0) * 0.18 + spread * (1.0 - frac * 0.35);
+          const px = base.x + f.fwdX * sway + faceNX * (0.020 + rng() * 0.032);
+          const pz = base.z + f.fwdZ * sway + faceNZ * (0.020 + rng() * 0.032);
+          for (let cl = 0; cl < 2; cl++) {
+            dummy.position.set(px + f.fwdX * (rng() - 0.5) * 0.12, y + (rng() - 0.5) * 0.10, pz + f.fwdZ * (rng() - 0.5) * 0.12);
+            dummy.rotation.set((rng() - 0.5) * 0.65, baseYaw + (rng() - 0.5) * 0.75, (rng() - 0.5) * 1.1);
+            const sc = 0.72 + rng() * 0.68; dummy.scale.set(sc, sc, sc); dummy.updateMatrix();
+            ivyMatrices.push(dummy.matrix.clone());
+            const sh = 0.45 + rng() * 0.45;
+            ivyColors.push(new THREE.Color(0.05 * sh, 0.13 * sh, 0.06 * sh));
+          }
+        }
+      }
+    }
+    const inst = new THREE.InstancedMesh(leafGeo, ivyMat, ivyMatrices.length);
+    ivyMatrices.forEach((m, i) => { inst.setMatrixAt(i, m); inst.setColorAt(i, ivyColors[i]); });
+    inst.instanceColor.needsUpdate = true;
+    streetStaticGroup.add(inst);
+  }
+
+  // Restrained, grounded dark damp fallen autumn leaves tucked neatly in gutters (NO bright orange confetti!)
+  {
+    const shape = new THREE.Shape();
+    shape.moveTo(0, -0.042); shape.quadraticCurveTo(0.036, -0.012, 0.024, 0.028);
+    shape.quadraticCurveTo(0, 0.050, 0, 0.050); shape.quadraticCurveTo(0, 0.050, -0.024, 0.028);
+    shape.quadraticCurveTo(-0.036, -0.012, 0, -0.042);
+    const leafGeo = new THREE.ShapeGeometry(shape, 4); leafGeo.rotateX(-Math.PI * 0.5);
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.02, side: THREE.DoubleSide });
+    const count = 170;
+    const inst = new THREE.InstancedMesh(leafGeo, leafMat, count);
+    const rng = mulberry32(7331);
+    const dummy = new THREE.Object3D();
+    const palette = [0x3b2416, 0x4c2d18, 0x2e1e14, 0x52351b, 0x36261a];
+    for (let i = 0; i < count; i++) {
+      const z = lerp(-18, 22, rng());
+      const side = rng() < 0.5 ? -1 : 1;
+      const lat = side * (ROAD_HALF - 0.08 - rng() * 0.52);
+      dummy.position.copy(streetPoint(z, lat, 0.006));
+      dummy.rotation.set((rng() - 0.5) * 0.10, rng() * Math.PI * 2, (rng() - 0.5) * 0.10);
+      const sc = 0.65 + rng() * 0.72; dummy.scale.set(sc, 1, sc); dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      inst.setColorAt(i, new THREE.Color(palette[Math.floor(rng() * palette.length)]));
+    }
+    inst.instanceColor.needsUpdate = true;
+    streetStaticGroup.add(inst);
+  }
+
+  // --------------------------------------------------------------------------
+  // 16. SUBTLE POST-STORM DRIZZLE, AWNING DRIPS & ATMOSPHERIC MIST
+  // --------------------------------------------------------------------------
+  const rainLightVecs = [];
+  for (let i = 0; i < 8; i++) {
+    rainLightVecs.push(i < lampWorldPositions.length ? lampWorldPositions[i].clone() : new THREE.Vector3(0, -100, 0));
+  }
+  rainLightVecs[7] = streetPoint(-6.0, ROAD_HALF + 1.2, 2.2);
+
+  const rainUniforms = { uTime: { value: 0 }, uLightPos: { value: rainLightVecs } };
+  const rainSystem = (() => {
+    const count = 1800; // Subtle post-storm fine drizzle (never noisy static!)
+    const baseGeo = new THREE.PlaneGeometry(0.0065, 0.42);
+    const instGeo = new THREE.InstancedBufferGeometry();
+    instGeo.index = baseGeo.index; instGeo.attributes.position = baseGeo.attributes.position; instGeo.attributes.uv = baseGeo.attributes.uv;
+    const offsets = new Float32Array(count * 3), speeds = new Float32Array(count), phases = new Float32Array(count);
+    const rng = mulberry32(9901);
+    for (let i = 0; i < count; i++) {
+      const p = streetPoint(lerp(-26, 25, rng()), (rng() - 0.5) * 11.0, rng() * 13.0);
+      offsets[i * 3] = p.x; offsets[i * 3 + 1] = p.y; offsets[i * 3 + 2] = p.z;
+      speeds[i] = 10.0 + rng() * 4.2; phases[i] = rng();
+    }
+    instGeo.setAttribute('aOffset', new THREE.InstancedBufferAttribute(offsets, 3));
+    instGeo.setAttribute('aSpeed', new THREE.InstancedBufferAttribute(speeds, 1));
+    instGeo.setAttribute('aPhase', new THREE.InstancedBufferAttribute(phases, 1));
+    const rainMat = new THREE.ShaderMaterial({
+      uniforms: rainUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */`
+        attribute vec3 aOffset; attribute float aSpeed; attribute float aPhase;
+        uniform float uTime; uniform vec3 uLightPos[8];
+        varying vec2 vUv; varying vec3 vColor; varying float vAlpha;
+        void main() {
+          vUv = uv;
+          float hSpan = 13.5;
+          float y = mod(aOffset.y - uTime * aSpeed, hSpan);
+          vec3 wp = vec3(aOffset.x + (hSpan - y) * 0.04, y, aOffset.z);
+          vec3 vel = normalize(vec3(0.04, -1.0, 0.0));
+          vec3 toCam = normalize(cameraPosition - wp);
+          vec3 right = normalize(cross(vel, toCam));
+          vec3 finalPos = wp + right * position.x + vel * position.y;
+          float warmIllum = 0.0;
+          for (int i = 0; i < 8; i++) {
+            float d = length(wp - uLightPos[i]);
+            warmIllum += 1.0 / (1.0 + d * d * 0.16);
+          }
+          vColor = mix(vec3(0.36, 0.48, 0.66), vec3(1.05, 0.78, 0.48), clamp(warmIllum * 0.85, 0.0, 1.0));
+          float camDist = length(cameraPosition - wp);
+          vAlpha = (0.045 + clamp(warmIllum, 0.0, 1.4) * 0.22) * smoothstep(1.4, 4.2, camDist) * smoothstep(30.0, 11.0, camDist) * (0.65 + 0.35 * aPhase);
+          gl_Position = projectionMatrix * viewMatrix * vec4(finalPos, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */`
+        varying vec2 vUv; varying vec3 vColor; varying float vAlpha;
+        void main() {
+          float taper = sin(vUv.y * 3.14159) * (1.0 - abs(vUv.x - 0.5) * 2.0);
+          float a = taper * vAlpha;
+          gl_FragColor = vec4(vColor * a, a);
+        }
+      `
+    });
+    const m = new THREE.Mesh(instGeo, rainMat); m.frustumCulled = false; return m;
+  })();
+  scene.add(rainSystem);
+
+  const dripUniforms = { uTime: { value: 0 } };
+  const eaveDrips = (() => {
+    const dropPositions = [], dropPhases = [], dropHeights = [];
+    const rng = mulberry32(4141);
+    for (const pt of worldDripPoints) {
+      for (let k = 0; k < 2; k++) { dropPositions.push(pt.x, pt.y, pt.z); dropPhases.push(rng()); dropHeights.push(pt.y - CURB_HEIGHT); }
+    }
+    for (let i = 0; i < 20; i++) {
+      const pt = streetPoint(lerp(-15, 16, rng()), (rng() < 0.5 ? -1 : 1) * (SIDEWALK_OUTER - 0.28), 10.1);
+      dropPositions.push(pt.x, pt.y, pt.z); dropPhases.push(rng()); dropHeights.push(pt.y - CURB_HEIGHT);
+    }
+    const baseGeo = new THREE.PlaneGeometry(0.018, 0.12);
+    const instGeo = new THREE.InstancedBufferGeometry();
+    instGeo.index = baseGeo.index; instGeo.attributes.position = baseGeo.attributes.position; instGeo.attributes.uv = baseGeo.attributes.uv;
+    instGeo.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(new Float32Array(dropPositions), 3));
+    instGeo.setAttribute('aPhase', new THREE.InstancedBufferAttribute(new Float32Array(dropPhases), 1));
+    instGeo.setAttribute('aFallH', new THREE.InstancedBufferAttribute(new Float32Array(dropHeights), 1));
+    const dripMat = new THREE.ShaderMaterial({
+      uniforms: dripUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */`
+        attribute vec3 aOrigin; attribute float aPhase; attribute float aFallH;
+        uniform float uTime; varying vec2 vUv; varying float vFade;
+        void main() {
+          vUv = uv;
+          float cycle = fract(uTime * 0.58 + aPhase);
+          float fallT = smoothstep(0.20, 1.0, cycle);
+          vec3 wp = vec3(aOrigin.x, aOrigin.y - fallT * fallT * aFallH, aOrigin.z);
+          vec3 toCam = normalize(cameraPosition - wp);
+          vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));
+          vec3 finalPos = wp + right * position.x + vec3(0.0, 1.0, 0.0) * (position.y * (0.55 + fallT * 1.6));
+          vFade = smoothstep(0.12, 0.24, cycle) * smoothstep(1.0, 0.90, cycle);
+          gl_Position = projectionMatrix * viewMatrix * vec4(finalPos, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */`
+        varying vec2 vUv; varying float vFade;
+        void main() {
+          float g = smoothstep(0.85, 0.1, length((vUv - 0.5) * vec2(2.0, 1.6))) * vFade * 0.72;
+          gl_FragColor = vec4(vec3(1.05, 0.88, 0.66) * g, g);
+        }
+      `
+    });
+    const m = new THREE.Mesh(instGeo, dripMat); m.frustumCulled = false; return m;
+  })();
+  scene.add(eaveDrips);
+
+  const mistUniforms = { uTime: { value: 0 } };
+  {
+    const mistMat = new THREE.ShaderMaterial({
+      uniforms: mistUniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: /* glsl */`
+        uniform float uTime; varying vec2 vUv;
+        float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float n(vec2 p) {
+          vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(h(i), h(i + vec2(1.0, 0.0)), u.x),
+            mix(h(i + vec2(0.0, 1.0)), h(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+        void main() {
+          float m = n(vUv * vec2(3.5, 2.0) + vec2(uTime * 0.03, 0.0));
+          float a = sin(vUv.x * 3.14159) * smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.15, vUv.y) * (0.4 + m * 0.6) * 0.068;
+          gl_FragColor = vec4(vec3(0.22, 0.33, 0.48), a);
+        }
+      `
+    });
+    for (const mz of [-24, -36, -48]) {
+      const f = streetFrame(mz);
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(13.5, 6.2), mistMat);
+      plane.position.copy(streetPoint(mz, 0, 2.8)); plane.rotation.y = f.yaw;
+      scene.add(plane);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 17. ROGER DEAKINS BLUE-HOUR LIGHTING RIG & FILM-GRADE POST-PROCESSING
+  // --------------------------------------------------------------------------
+  // Clean luminous overcast Parisian blue-hour skylight (sculpting limestone facades like ref_street_hero!)
+  scene.add(new THREE.HemisphereLight(0x6e92c4, 0x162230, 1.48));
+
+  const skyKeyLight = new THREE.DirectionalLight(0x90b4de, 1.24);
+  skyKeyLight.position.set(-20, 28, 12);
+  skyKeyLight.castShadow = true;
+  skyKeyLight.shadow.mapSize.set(1024, 1024);
+  skyKeyLight.shadow.camera.near = 5; skyKeyLight.shadow.camera.far = 95;
+  skyKeyLight.shadow.camera.left = -28; skyKeyLight.shadow.camera.right = 28;
+  skyKeyLight.shadow.camera.top = 28; skyKeyLight.shadow.camera.bottom = -28;
+  skyKeyLight.shadow.bias = -0.0005; skyKeyLight.shadow.normalBias = 0.04;
+  scene.add(skyKeyLight);
+
+  let composer = null;
+  let cinematicPass = null;
+  let useComposer = false;
+
+  try {
+    const composerRT = new THREE.WebGLRenderTarget(renderWidth, renderHeight, {
+      type: rtType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter
+    });
+    composer = new EffectComposer(renderer, composerRT);
+    composer.setPixelRatio(1);
+    composer.setSize(renderWidth, renderHeight);
+    composer.addPass(new RenderPass(scene, camera));
+
+    if (supportsHDR) {
+      // Restrained optical bloom: ONLY bright tungsten filaments & intense specular wet glints halate
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(renderWidth, renderHeight), 0.20, 0.42, 1.20));
+    }
+
+    cinematicPass = new ShaderPass({
+      uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uExposure: { value: 1.22 } },
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: /* glsl */`
+        uniform sampler2D tDiffuse; uniform float uTime; uniform float uExposure;
+        varying vec2 vUv;
+        vec3 ACESFilm(vec3 x) {
+          return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+        }
+        float grainHash(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+        void main() {
+          vec2 centered = vUv - 0.5;
+          vec2 caShift = centered * dot(centered, centered) * 0.0020;
+          vec3 hdr = vec3(
+            texture2D(tDiffuse, vUv + caShift).r,
+            texture2D(tDiffuse, vUv).g,
+            texture2D(tDiffuse, vUv - caShift).b
+          ) * uExposure;
+          vec3 col = ACESFilm(hdr);
+
+          // Grounded 35mm cinema color science (cool slate blue-hour shadows, rich 2700K tungsten highlights)
+          float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          col = mix(vec3(lum), col, 0.95);
+          col += vec3(-0.004, 0.002, 0.011) * (1.0 - smoothstep(0.0, 0.44, lum));
+          col += vec3(0.009, 0.003, -0.004) * smoothstep(0.46, 0.95, lum);
+
+          float vig = smoothstep(0.98, 0.30, length(centered * vec2(1.08, 1.0)));
+          col *= mix(0.78, 1.0, vig);
+          col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+          float frameSeed = floor(uTime * 24.0) * 0.731;
+          float grain = (grainHash(gl_FragCoord.xy + vec2(frameSeed * 19.3, frameSeed * 7.1)) - 0.5) * 0.016;
+          gl_FragColor = vec4(clamp(col + grain, 0.0, 1.0), 1.0);
+        }
+      `
+    });
+    composer.addPass(cinematicPass);
+    useComposer = true;
+  } catch (err) {
+    console.warn('EffectComposer fallback to direct ACES render:', err);
+    useComposer = false;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.22;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+  }
+
+  function ensureResolution(w, h) {
+    if (renderWidth === w && renderHeight === h) return;
+    renderWidth = w;
+    renderHeight = h;
+    renderer.setSize(w, h, false);
+    if (composer) composer.setSize(w, h);
+  }
+
+  // --------------------------------------------------------------------------
+  // 18. CINEMATIC 15s DOLLY + FULL 360° INTERACTIVE FREE-ROAM CAMERA
+  // --------------------------------------------------------------------------
+  const SCENE_DURATION = 15.0;
+  const camPosCurve = new THREE.CatmullRomCurve3([
+    streetPoint(21.2, -0.40, 0.82),
+    streetPoint(15.6, -0.78, 0.90),
+    streetPoint(10.2, -1.18, 1.04),
+    streetPoint( 5.8, -1.68, 1.24),
+    streetPoint( 2.6, -2.18, 1.48)
+  ], false, 'centripetal', 0.5);
+
+  const camLookCurve = new THREE.CatmullRomCurve3([
+    streetPoint(-4.0,  0.95, 2.30),
+    streetPoint(-5.0,  1.38, 2.25),
+    streetPoint(-5.6,  1.80, 2.22),
+    streetPoint(-6.0,  2.15, 2.20),
+    streetPoint(-6.2,  2.42, 2.22)
+  ], false, 'centripetal', 0.5);
+
+  // Clean interior Shot 4 camera anchors computed directly in heroCafe local space -> world space!
+  const cafeIntCamPos = new THREE.Vector3(-3.45, 1.58, -0.82).applyMatrix4(heroCafe.matrixWorld);
+  const cafeIntCamLook = new THREE.Vector3(2.40, 1.62, -3.75).applyMatrix4(heroCafe.matrixWorld);
+
+  // Free-roam OrbitControls + smooth WASD / Arrow fly controls
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.06;
+  controls.rotateSpeed = 0.65;
+  controls.panSpeed = 0.75;
+  controls.zoomSpeed = 0.85;
+  controls.maxPolarAngle = Math.PI * 0.92;
+  controls.minDistance = 0.4;
+  controls.maxDistance = 42.0;
+  controls.enabled = false;
+
+  let isFreeCam = false;
+  let customCamActive = false;
+  const keysPressed = new Set();
+  const hudEl = document.getElementById('cam-hud');
+  const btnMode = document.getElementById('btn-mode');
+  const hintEl = document.getElementById('cam-hint');
+
+  function setFreeCamMode(enabled) {
+    isFreeCam = enabled;
+    customCamActive = false;
+    controls.enabled = enabled;
+    if (enabled) {
+      // Seed OrbitControls target right along current camera gaze so transition is seamless!
+      const fwd = new THREE.Vector3();
+      camera.getWorldDirection(fwd);
+      controls.target.copy(camera.position).addScaledVector(fwd, 6.0);
+      controls.update();
+    }
+    if (btnMode) {
+      btnMode.textContent = enabled ? 'Cinema Dolly (C)' : 'Free Cam (C)';
+      btnMode.classList.toggle('active', enabled);
+    }
+    if (hintEl) hintEl.classList.toggle('visible', enabled);
+  }
+
+  // Preset bookmark viewpoints (keys 1-5) for instant exploration
+  function applyBookmark(idx) {
+    setFreeCamMode(true);
+    if (idx === 1) {
+      camera.position.copy(streetPoint(21.2, -0.40, 0.82));
+      controls.target.copy(streetPoint(-4.0, 0.95, 2.30));
+    } else if (idx === 2) {
+      camera.position.copy(streetPoint(10.2, -1.18, 1.04));
+      controls.target.copy(streetPoint(-5.6, 1.80, 2.22));
+    } else if (idx === 3) {
+      camera.position.copy(streetPoint(2.6, -2.18, 1.48));
+      controls.target.copy(streetPoint(-6.2, 2.42, 2.22));
+    } else if (idx === 4) {
+      // INSIDE CAFÉ LIBRAIRIE looking diagonally across tables, pendants, fluted column, bookshelves, ladder & paintings!
+      camera.position.copy(cafeIntCamPos);
+      controls.target.copy(cafeIntCamLook);
+    } else if (idx === 5) {
+      // Elevated 3/4 architectural overview showing curving rooftops, side alley & twilight sky!
+      camera.position.copy(streetPoint(8.5, -1.6, 7.2));
+      controls.target.copy(streetPoint(-10.5, 2.5, 2.4));
+    }
+    controls.update();
+  }
+
+  if (btnMode) {
+    btnMode.addEventListener('click', (e) => { e.stopPropagation(); setFreeCamMode(!isFreeCam); });
+  }
+  canvas.addEventListener('pointerdown', () => {
+    if (!isFreeCam && !isOfflineStart) setFreeCamMode(true);
+  });
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'c' || k === ' ') {
+      e.preventDefault();
+      setFreeCamMode(!isFreeCam);
+      return;
+    }
+    if (k >= '1' && k <= '5') { applyBookmark(Number(k)); return; }
+    keysPressed.add(k);
+  });
+  window.addEventListener('keyup', (e) => keysPressed.delete(e.key.toLowerCase()));
+
+  const flyFwd = new THREE.Vector3(), flyRight = new THREE.Vector3(), flyMove = new THREE.Vector3();
+  function updateFreeCamMovement(dt) {
+    if (!isFreeCam || keysPressed.size === 0) return;
+    const speed = (keysPressed.has('shift') ? 8.5 : 3.6) * dt;
+    camera.getWorldDirection(flyFwd);
+    flyRight.crossVectors(flyFwd, camera.up).normalize();
+    flyMove.set(0, 0, 0);
+    if (keysPressed.has('w') || keysPressed.has('arrowup'))    flyMove.addScaledVector(flyFwd, speed);
+    if (keysPressed.has('s') || keysPressed.has('arrowdown'))  flyMove.addScaledVector(flyFwd, -speed);
+    if (keysPressed.has('d') || keysPressed.has('arrowright')) flyMove.addScaledVector(flyRight, speed);
+    if (keysPressed.has('a') || keysPressed.has('arrowleft'))  flyMove.addScaledVector(flyRight, -speed);
+    if (keysPressed.has('e')) flyMove.y += speed;
+    if (keysPressed.has('q')) flyMove.y -= speed;
+    camera.position.add(flyMove);
+    controls.target.add(flyMove);
+    camera.position.y = Math.max(0.32, camera.position.y);
+  }
+
+  const tmpPos = new THREE.Vector3(), tmpLook = new THREE.Vector3(), tmpFwd = new THREE.Vector3(), tmpMirrorTarget = new THREE.Vector3();
+
+  function syncReflectCamera() {
+    camera.updateMatrixWorld(true);
+    reflectCamera.fov = camera.fov; reflectCamera.aspect = camera.aspect;
+    reflectCamera.near = camera.near; reflectCamera.far = camera.far;
+    reflectCamera.updateProjectionMatrix();
+    reflectCamera.position.set(camera.position.x, -camera.position.y, camera.position.z);
+    camera.getWorldDirection(tmpFwd);
+    tmpMirrorTarget.set(camera.position.x + tmpFwd.x * 10.0, -(camera.position.y + tmpFwd.y * 10.0), camera.position.z + tmpFwd.z * 10.0);
+    reflectCamera.up.set(0, 1, 0);
+    reflectCamera.lookAt(tmpMirrorTarget);
+    reflectCamera.updateMatrixWorld(true);
+    reflectMatrix.multiplyMatrices(reflectCamera.projectionMatrix, reflectCamera.matrixWorldInverse);
+  }
+
+  function updateUniformsAt(seconds) {
+    const t = Math.max(0, seconds);
+    skyUniforms.uTime.value = t;
+    wetShaderUniforms.uTime.value = t;
+    cafeGlassUniforms.uTime.value = t;
+    volConeUniforms.uTime.value = t;
+    steamUniforms.uTime.value = t;
+    rainUniforms.uTime.value = t;
+    dripUniforms.uTime.value = t;
+    mistUniforms.uTime.value = t;
+    if (cinematicPass) cinematicPass.uniforms.uTime.value = t;
+
+    if (hangingSignPivot) {
+      hangingSignPivot.rotation.z = Math.sin(t * 1.45) * 0.062 + Math.sin(t * 3.1) * 0.018;
+    }
+    for (const item of lampLights) {
+      const flick = 1.0 + Math.sin(t * 5.0 + item.phase) * 0.018 + Math.sin(t * 11.3 + item.phase * 1.7) * 0.010;
+      item.light.intensity = item.baseIntensity * flick;
+      if (item.halo) item.halo.material.opacity = 0.50 * flick;
+    }
+    for (const item of heroCafeLights) {
+      const warmth = 1.0 + Math.sin(t * 2.2 + item.phase) * 0.020 + Math.sin(t * 5.9 + item.phase) * 0.010;
+      item.light.intensity = item.baseIntensity * warmth;
+    }
+  }
+
+  function updateSceneAt(seconds) {
+    const t = Math.max(0, seconds);
+    if (!isFreeCam && !customCamActive) {
+      const uRaw = clamp(t / SCENE_DURATION, 0.0, 1.0);
+      const u = lerp(uRaw, uRaw * uRaw * (3.0 - 2.0 * uRaw), 0.34);
+      camPosCurve.getPoint(u, tmpPos);
+      camLookCurve.getPoint(u, tmpLook);
+      tmpPos.y += Math.sin(t * 0.62) * 0.010;
+      tmpPos.x += Math.cos(t * 0.40) * 0.012;
+      camera.position.copy(tmpPos);
+      camera.lookAt(tmpLook);
+    }
+    syncReflectCamera();
+    updateUniformsAt(t);
+  }
+
+  let verifiedFirstRender = false;
+  function checkCanvasIsNotBlack() {
+    try {
+      const px = new Uint8Array(4);
+      const pts = [
+        [renderWidth * 0.5, renderHeight * 0.5],
+        [renderWidth * 0.5, renderHeight * 0.8],
+        [renderWidth * 0.65, renderHeight * 0.45],
+        [renderWidth * 0.35, renderHeight * 0.25],
+        [renderWidth * 0.5, renderHeight * 0.15]
+      ];
+      let sum = 0;
+      for (const [x, y] of pts) {
+        gl.readPixels(Math.floor(x), Math.floor(y), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        sum += px[0] + px[1] + px[2];
+      }
+      return sum > 18;
+    } catch { return true; }
+  }
+
+  function renderFrame() {
+    reflectHiddenGroup.visible = false;
+    rainSystem.visible = false;
+    eaveDrips.visible = false;
+    renderer.clippingPlanes = [reflectClipPlane];
+    renderer.setRenderTarget(reflectRT);
+    renderer.clear();
+    renderer.render(scene, reflectCamera);
+    renderer.setRenderTarget(null);
+    renderer.clippingPlanes = [];
+    reflectHiddenGroup.visible = true;
+    rainSystem.visible = true;
+    eaveDrips.visible = true;
+
+    if (useComposer && composer) {
+      composer.render();
+      if (!verifiedFirstRender) {
+        verifiedFirstRender = true;
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE || !checkCanvasIsNotBlack()) {
+          useComposer = false;
+          renderer.setRenderTarget(null);
+          renderer.toneMapping = THREE.ACESFilmicToneMapping;
+          renderer.toneMappingExposure = 1.18;
+          renderer.outputColorSpace = THREE.SRGBColorSpace;
+          renderer.render(scene, camera);
+        }
+      }
+    } else {
+      renderer.render(scene, camera);
+    }
+  }
+
+  let rafId = null;
+  let liveStartTime = null;
+  let lastNowMs = null;
+  let gpuFence = null;
+  const hasFenceSync = typeof gl.fenceSync === 'function' && typeof gl.clientWaitSync === 'function';
+
+  function clearFence() {
+    if (gpuFence && hasFenceSync) { try { gl.deleteSync(gpuFence); } catch {} gpuFence = null; }
+  }
+  function stopLiveLoop() {
+    if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+    clearFence();
+  }
+
+  function renderAt(seconds) {
+    stopLiveLoop();
+    if (hudEl) hudEl.classList.add('hidden'); // ZERO HUD clutter in offline renders!
+    isFreeCam = false;
+    customCamActive = false;
+    controls.enabled = false;
+    ensureResolution(1920, 1080);
+    updateSceneAt(Number(seconds) || 0);
+    renderFrame();
+    return true;
+  }
+
+  function renderShot(shotId, seconds = 6.0, w = 1920, h = 1080) {
+    stopLiveLoop();
+    if (hudEl) hudEl.classList.add('hidden');
+    isFreeCam = false;
+    controls.enabled = false;
+    ensureResolution(w, h);
+    if (shotId === 1) { customCamActive = false; updateSceneAt(0.0); }
+    else if (shotId === 2) { customCamActive = false; updateSceneAt(7.5); }
+    else if (shotId === 3) { customCamActive = false; updateSceneAt(14.5); }
+    else if (shotId === 4) {
+      // Inside CAFÉ LIBRAIRIE looking diagonally across tables, pendants, fluted column, bookshelves, ladder & paintings!
+      customCamActive = true;
+      camera.position.copy(cafeIntCamPos);
+      camera.lookAt(cafeIntCamLook);
+      syncReflectCamera(); updateUniformsAt(seconds);
+    } else if (shotId === 5) {
+      // Elevated 3/4 architectural & side-alley overview verifying 360° roofs, alley & zero void!
+      customCamActive = true;
+      camera.position.copy(streetPoint(8.5, -1.6, 7.2));
+      camera.lookAt(streetPoint(-10.5, 2.5, 2.4));
+      syncReflectCamera(); updateUniformsAt(seconds);
+    }
+    renderFrame();
+    window.__SCENE_STATS__ = {
+      drawCalls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+      useComposer,
+      texturesLoaded: renderer.info.memory.textures
+    };
+    return true;
+  }
+
+  function liveLoop(nowMs) {
+    rafId = null;
+    if (gpuFence && hasFenceSync) {
+      if (gl.clientWaitSync(gpuFence, 0, 0) === gl.TIMEOUT_EXPIRED) {
+        rafId = requestAnimationFrame(liveLoop);
+        return;
+      }
+      clearFence();
+    }
+    if (liveStartTime === null) liveStartTime = nowMs;
+    const dt = lastNowMs === null ? 0.016 : clamp((nowMs - lastNowMs) * 0.001, 0.001, 0.1);
+    lastNowMs = nowMs;
+    const elapsed = ((nowMs - liveStartTime) * 0.001) % SCENE_DURATION;
+
+    if (isFreeCam) {
+      updateFreeCamMovement(dt);
+      controls.update();
+    }
+    updateSceneAt(elapsed);
+    renderFrame();
+    if (hasFenceSync) {
+      gpuFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+    }
+    rafId = requestAnimationFrame(liveLoop);
+  }
+
+  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); stopLiveLoop(); });
+  canvas.addEventListener('webglcontextrestored', () => {
+    renderer.shadowMap.needsUpdate = true;
+    if (!isOfflineStart) { liveStartTime = null; rafId = requestAnimationFrame(liveLoop); }
+  });
+
+  window.renderAt = renderAt;
+  window.renderShot = renderShot;
+  window.setCamera = (px, py, pz, lx, ly, lz, t = 6.0) => {
+    stopLiveLoop();
+    if (hudEl) hudEl.classList.add('hidden');
+    customCamActive = true;
+    ensureResolution(1920, 1080);
+    camera.position.set(px, py, pz);
+    camera.lookAt(lx, ly, lz);
+    syncReflectCamera();
+    updateUniformsAt(t);
+    renderFrame();
+    return true;
+  };
+  window.SCENE_DURATION = SCENE_DURATION;
+  window.resumeLoop = () => {
+    if (hudEl) hudEl.classList.remove('hidden');
+    customCamActive = false;
+    if (rafId === null) { liveStartTime = null; lastNowMs = null; rafId = requestAnimationFrame(liveLoop); }
+  };
+
+  if (params.has('shot')) {
+    renderShot(parseInt(params.get('shot'), 10) || 1, parseFloat(params.get('t')) || 6.0);
+    window.sceneReady = true;
+  } else if (params.has('t')) {
+    renderAt(parseFloat(params.get('t')) || 0);
+    window.sceneReady = true;
+  } else {
+    updateSceneAt(0.0);
+    renderFrame();
+    if (hasFenceSync) { gpuFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); }
+    window.sceneReady = true;
+    rafId = requestAnimationFrame(liveLoop);
+  }
+}
+
+window.addEventListener('error', (e) => {
+  if (!window.sceneReady) showFatalError('Scene error: ' + (e.message || e.error));
+});
+
+requestAnimationFrame(() => {
+  boot().catch((err) => showFatalError('Failed to start 3D scene:\n' + (err && err.stack ? err.stack : err)));
+});
+</script>
+</body>
+</html>
